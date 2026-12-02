@@ -430,7 +430,7 @@ function checkUnknownDevices(ctx) {
   }
   const parts = [];
   if (randomized.length) parts.push(`${randomized.length} ${randomized.length === 1 ? 'uses' : 'use'} a private (randomized) address, which is normal for phones, tablets and laptops`);
-  if (unknownVendor.length) parts.push(`${unknownVendor.length} ${unknownVendor.length === 1 ? 'has' : 'have'} a maker that is not in Bastion's built-in list (${unknownVendor.slice(0, 6).map((d) => d.ip).join(', ')}${unknownVendor.length > 6 ? ', ...' : ''})`);
+  if (unknownVendor.length) parts.push(`${unknownVendor.length} ${unknownVendor.length === 1 ? 'has' : 'have'} an address prefix that is not in the public IEEE maker registry Bastion ships with (${unknownVendor.slice(0, 6).map((d) => d.ip).join(', ')}${unknownVendor.length > 6 ? ', ...' : ''})`);
   const fix = {
     label: 'Check who is on your network',
     steps: [

@@ -1,9 +1,15 @@
 'use strict';
 
-// Embedded OUI (first three MAC octets) table for common home-network vendors.
-// Deliberately small and offline: a miss returns null ("not in Bastion's list"),
-// never a guess. Randomized (locally administered) MACs have no vendor at all.
+// Maker lookup by OUI (first three MAC octets), fully offline.
+// 1. A small curated table with friendly names for common home-network brands.
+// 2. engine/oui.txt: the IEEE MA-L public registry (built by scripts/build-oui.js), loaded once on
+//    the first lookup that the curated table misses.
+// A miss returns null ("not in Bastion's list"), never a guess. Randomized (locally administered)
+// MACs have no vendor at all, and an OUI only says who registered the prefix, not who made the
+// device (a phone may use a Wi-Fi chip maker's prefix).
 
+const fs = require('node:fs');
+const path = require('node:path');
 const { normalizeMac, isRandomizedMac } = require('./util');
 
 const TABLE = {
@@ -97,12 +103,39 @@ for (const [vendor, list] of Object.entries(TABLE)) {
   }
 }
 
+const OUI_FILE = path.join(__dirname, 'oui.txt');
+let ieee = null; // Map prefix -> organisation, or an empty Map when the file is missing/unreadable
+
+function loadIeee(file = OUI_FILE) {
+  const map = new Map();
+  let text = '';
+  try {
+    text = fs.readFileSync(file, 'utf8');
+  } catch {
+    return map;
+  }
+  for (const line of text.split('\n')) {
+    const tab = line.indexOf('\t');
+    if (tab < 1) continue;
+    const name = line.slice(0, tab).replace(/[\u0000-\u001f\u007f<>]/g, '').trim().slice(0, 60);
+    if (!name) continue;
+    for (const prefix of line.slice(tab + 1).split(' ')) {
+      if (/^[0-9A-F]{6}$/.test(prefix)) map.set(prefix, name);
+    }
+  }
+  return map;
+}
+
 // Vendor name for a MAC, or null when unknown or randomized.
 function vendorFor(mac) {
   const m = normalizeMac(mac);
   if (!m) return null;
   if (isRandomizedMac(m)) return null;
-  return MAP.get(m.replace(/:/g, '').slice(0, 6).toUpperCase()) || null;
+  const prefix = m.replace(/:/g, '').slice(0, 6).toUpperCase();
+  const curated = MAP.get(prefix);
+  if (curated) return curated;
+  if (!ieee) ieee = loadIeee();
+  return ieee.get(prefix) || null;
 }
 
 const ROUTER_VENDORS = new Set([
@@ -110,4 +143,4 @@ const ROUTER_VENDORS = new Set([
   'Keenetic', 'Zyxel', 'Eltex', 'Tenda', 'D-Link', 'Linksys', 'Arcadyan', 'Xiaomi', 'Cisco',
 ]);
 
-module.exports = { vendorFor, ROUTER_VENDORS, size: MAP.size };
+module.exports = { vendorFor, ROUTER_VENDORS, size: MAP.size, _internal: { loadIeee, OUI_FILE } };
