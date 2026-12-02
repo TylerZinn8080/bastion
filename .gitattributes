@@ -2,3 +2,5 @@
 *.png binary
 *.ico binary
 *.woff2 binary
+# Windows command output fixtures: keep CRLF and raw code-page bytes exactly.
+test/fixtures/netsh/** -text
