@@ -17,19 +17,21 @@ function wifiModule() {
 }
 
 // Order is part of the contract (ScanProgress.index).
+// severity: the weight a check carries when it cannot be measured (also used when it crashes),
+// so a failed check still counts against coverage instead of silently dropping out of the score.
 const CHECKS = [
-  { id: 'tr069', title: 'Provider remote access (TR-069)' },
-  { id: 'upnp', title: 'Automatic port opening (UPnP)' },
-  { id: 'dns-plaintext', title: 'Who can read your DNS lookups' },
-  { id: 'admin-default', title: 'Router admin password' },
-  { id: 'wps', title: 'WPS PIN on the router' },
-  { id: 'telnet', title: 'Telnet on the router' },
-  { id: 'ssh', title: 'SSH on the router' },
-  { id: 'web-admin-http', title: 'Router admin page encryption' },
-  { id: 'location-map', title: 'Wi-Fi location mapping' },
-  { id: 'mac-privacy', title: 'Wi-Fi MAC address privacy' },
-  { id: 'wifi-security', title: 'Wi-Fi encryption' },
-  { id: 'unknown-devices', title: 'Unidentified devices on your network' },
+  { id: 'tr069', title: 'Provider remote access (TR-069)', severity: 'critical' },
+  { id: 'upnp', title: 'Automatic port opening (UPnP)', severity: 'high' },
+  { id: 'dns-plaintext', title: 'Who can read your DNS lookups', severity: 'high' },
+  { id: 'admin-default', title: 'Router admin password', severity: 'medium' },
+  { id: 'wps', title: 'WPS PIN on the router', severity: 'medium' },
+  { id: 'telnet', title: 'Telnet on the router', severity: 'high' },
+  { id: 'ssh', title: 'SSH on the router', severity: 'low' },
+  { id: 'web-admin-http', title: 'Router admin page encryption', severity: 'medium' },
+  { id: 'location-map', title: 'Wi-Fi location mapping', severity: 'low' },
+  { id: 'mac-privacy', title: 'Wi-Fi MAC address privacy', severity: 'low' },
+  { id: 'wifi-security', title: 'Wi-Fi encryption', severity: 'high' },
+  { id: 'unknown-devices', title: 'Unidentified devices on your network', severity: 'low' },
 ];
 
 const WEIGHTS = { critical: 30, high: 15, medium: 8, low: 3, info: 0 };
@@ -42,14 +44,62 @@ function check(id, status, severity, evidence, fix = null, title = null) {
   return { id, title: title || def.title, status, severity, evidence, fix };
 }
 
-function scoreOf(checks) {
-  let score = 100;
-  for (const c of checks) {
-    const w = WEIGHTS[c.severity] || 0;
-    if (c.status === 'risk') score -= w;
-    else if (c.status === 'warn') score -= w / 2;
+const MEASURED = new Set(['ok', 'warn', 'risk']);
+const MIN_MEASURED_SHARE = 0.5;
+
+function weightOf(c) {
+  return WEIGHTS[c && c.severity] || 0;
+}
+
+function listTitles(checks, max = 4) {
+  const titles = checks.map((c) => c.title || c.id);
+  return titles.slice(0, max).join(', ') + (titles.length > max ? ` and ${titles.length - max} more` : '');
+}
+
+// Honesty rule 2. Score over measured checks only; withheld (null) when less than half of the total
+// weight was measured, when nothing was measured, or when the scan crashed.
+// Returns { score, scoreNote, coverage: { measured, unknown, total, measuredWeightPct } }.
+// A check whose code threw: unknown, with its normal weight so the score coverage reflects the gap.
+function failedCheck(id, err) {
+  const def = CHECKS.find((c) => c.id === id);
+  return check(id, 'unknown', (def && def.severity) || 'medium', `This check could not run: ${errMsg(err)}`);
+}
+
+function scoreOf(checks, opts = {}) {
+  const list = Array.isArray(checks) ? checks : [];
+  const measured = list.filter((c) => MEASURED.has(c.status));
+  const unknown = list.filter((c) => !MEASURED.has(c.status));
+  const totalWeight = list.reduce((sum, c) => sum + weightOf(c), 0);
+  const measuredWeight = measured.reduce((sum, c) => sum + weightOf(c), 0);
+  let penalty = 0;
+  for (const c of measured) {
+    if (c.status === 'risk') penalty += weightOf(c);
+    else if (c.status === 'warn') penalty += weightOf(c) / 2;
   }
-  return Math.max(0, Math.min(100, Math.round(score)));
+  const coverage = {
+    measured: measured.length,
+    unknown: unknown.length,
+    total: list.length,
+    measuredWeightPct: totalWeight > 0 ? Math.round((100 * measuredWeight) / totalWeight) : 0,
+  };
+  if (opts.crashed) {
+    return { score: null, scoreNote: `No score: the scan did not finish${opts.reason ? ` (${opts.reason})` : ''}.`, coverage };
+  }
+  if (measuredWeight === 0 || measuredWeight / totalWeight < MIN_MEASURED_SHARE) {
+    const why = unknown.length
+      ? `${unknown.length} of ${list.length} checks could not be measured from this computer (${listTitles(unknown)})`
+      : 'none of the checks that count toward the score could be measured';
+    return {
+      score: null,
+      scoreNote: `No score: ${why}, so less than half of what the score weighs was actually observed.`,
+      coverage,
+    };
+  }
+  const score = Math.max(0, Math.min(100, Math.round(100 * (1 - penalty / measuredWeight))));
+  const scoreNote = unknown.length
+    ? `This score covers only the ${measured.length} measured check${measured.length === 1 ? '' : 's'} (${coverage.measuredWeightPct}% of the total weight). Not measured: ${listTitles(unknown)}.`
+    : null;
+  return { score, scoreNote, coverage };
 }
 
 // ---------- individual checks ----------
@@ -102,25 +152,55 @@ function checkUpnp(ctx) {
     'Turn it off and save. Games or apps that need open ports can be given manual port-forwarding rules instead.',
   ];
   if (!upnp.found) {
-    return check('upnp', 'ok', 'medium', 'No UPnP Internet Gateway Device answered on the local network within 2.5 seconds, so apps cannot open router ports automatically.', null, 'UPnP port opening is off');
+    if (upnp.outcome === 'no-igd') {
+      return check('upnp', 'ok', 'medium',
+        `The router (${gw}) answered the UPnP search but offers no Internet Gateway Device, so apps cannot ask it to open ports automatically.`,
+        null, 'UPnP port opening is off');
+    }
+    return check('upnp', 'unknown', 'high',
+      upnp.unknownReason || 'Bastion could not tell whether the router lets apps open ports automatically.',
+      { label: 'Check UPnP in the router settings', steps, open: 'router-admin' },
+      'UPnP status not verified');
   }
+  if (upnp.igdIsRouter === false) return checkUpnpOtherDevice(upnp, gw, steps);
   const who = [upnp.manufacturer, upnp.modelName].filter(Boolean).join(' ') || upnp.friendlyName || 'Your router';
-  if (upnp.mappings.length) {
-    const list = upnp.mappings.slice(0, 8)
+  const incomplete = upnp.mappingsIncomplete ? ' The router\'s list of port openings ended early, so it may be incomplete.' : '';
+  const active = upnp.mappings.filter((m) => m.enabled !== false);
+  const disabled = upnp.mappings.length - active.length;
+  const disabledNote = disabled ? ` ${disabled} more ${disabled === 1 ? 'entry is' : 'entries are'} listed but switched off, so ${disabled === 1 ? 'it does' : 'they do'} not open anything.` : '';
+  if (active.length) {
+    const list = active.slice(0, 8)
       .map((m) => `${m.protocol} ${m.externalPort} -> ${m.internalClient}:${m.internalPort}${m.description ? ` (${m.description})` : ''}`)
       .join('; ');
     return check('upnp', 'warn', 'high',
-      `${who} accepts UPnP requests and currently has ${upnp.mappings.length} port${upnp.mappings.length === 1 ? '' : 's'} opened to the internet by devices on your network: ${list}${upnp.mappings.length > 8 ? '; ...' : ''}.`,
+      `${who} accepts UPnP requests and currently has ${active.length} port${active.length === 1 ? '' : 's'} opened to the internet by devices on your network: ${list}${active.length > 8 ? '; ...' : ''}.${disabledNote}${incomplete}`,
       { label: 'Turn off UPnP', steps, open: 'router-admin' },
       'Devices have opened ports to the internet');
   }
   const now = upnp.mappingsReadable === false
     ? `The router would not list its current port openings (${upnp.mappingsProblem}), so Bastion cannot tell whether any are open right now.`
-    : 'No ports are open through it right now.';
+    : `No ports are open through it right now.${disabledNote}${incomplete}`;
   return check('upnp', 'warn', 'medium',
     `${who} accepts UPnP requests (${upnp.location}). ${now} Any app or infected device on your network can open a port to the internet without asking.`,
     { label: 'Turn off UPnP', steps, open: 'router-admin' },
     'Any device can open ports on your router');
+}
+
+// An Internet Gateway Device that is not the router (a second router, mesh node, NAS or game console
+// bridge). It can open ports on its own WAN side, so it is worth a warning, but it says nothing
+// about whether the router itself has UPnP on.
+function checkUpnpOtherDevice(upnp, gw, steps) {
+  const model = [upnp.manufacturer, upnp.modelName].filter(Boolean).join(' ') || upnp.friendlyName;
+  const who = `A device at ${upnp.igdHost || 'an unknown address'}${model ? ` (${model})` : ''}`;
+  const active = upnp.mappings.filter((m) => m.enabled !== false);
+  const opened = active.length
+    ? ` It currently lists ${active.length} port opening${active.length === 1 ? '' : 's'}: ${active.slice(0, 8).map((m) => `${m.protocol} ${m.externalPort} -> ${m.internalClient}:${m.internalPort}`).join('; ')}${active.length > 8 ? '; ...' : ''}.`
+    : upnp.mappingsReadable === false ? ' It would not list its current port openings.' : ' It lists no port openings right now.';
+  const router = upnp.routerReason ? ` For the router itself (${gw || 'address unknown'}): ${upnp.routerReason}` : '';
+  return check('upnp', 'warn', active.length ? 'high' : 'medium',
+    `${who} accepts UPnP port-opening requests. It is not your router, so it can only open ports on its own connection (for example a second router or mesh node).${opened}${router}`,
+    { label: 'Turn off UPnP on that device and the router', steps: [...steps, `Also open http://${upnp.igdHost || ''}/ or that device's app and turn UPnP off there if you do not need it.`], open: 'router-admin' },
+    'A device on your network accepts UPnP port requests');
 }
 
 function checkDns(ctx) {
@@ -139,18 +219,26 @@ function checkDns(ctx) {
         'Set DNS over HTTPS to "On (automatic template)" for both servers and save.',
       ];
   const fix = { label: 'Switch to encrypted DNS', steps, open: 'dns-settings' };
+  const who = dns.provider ? ` (${dns.provider})` : '';
   if (dns.encrypted === true) {
-    return check('dns-plaintext', 'ok', 'high', `DNS goes to ${servers} (${dns.provider}) over an encrypted connection.`, null, 'Your DNS lookups are encrypted');
+    return check('dns-plaintext', 'ok', 'high', `DNS goes to ${servers}${who} over an encrypted connection.`, null, 'Your DNS lookups are encrypted');
   }
-  if (dns.gatewayIsResolver && dns.encrypted === false) {
+  // Rule 5: an unreadable encryption setting is unknown, never a risk.
+  if (dns.encrypted !== false) {
+    return check('dns-plaintext', 'unknown', 'high',
+      `DNS goes to ${servers}${who}. Bastion could not read whether these lookups are encrypted.${dns.note ? ` ${dns.note}` : ''}`,
+      fix, 'DNS encryption not verified');
+  }
+  if (dns.gatewayIsResolver) {
     return check('dns-plaintext', 'risk', 'high',
-      `This computer sends every website name it looks up to ${servers} (your router, which forwards to your provider) without encryption. Your provider can log and alter these lookups.`,
-      fix, 'Your provider sees every site you visit');
+      `This computer sends every website name it looks up to ${servers}${who} without encryption. ` +
+        'Bastion cannot see where that resolver forwards them; unless it encrypts them itself, everyone on the way to the upstream server, including your internet provider, can read and alter them.' +
+        (dns.note ? ` ${dns.note}` : ''),
+      fix, 'Your DNS lookups leave this computer unencrypted');
   }
-  const how = dns.encrypted === false ? 'without encryption' : 'and Bastion cannot confirm whether the lookups are encrypted';
-  return check('dns-plaintext', 'warn', dns.gatewayIsResolver ? 'high' : 'medium',
-    `DNS goes to ${servers} (${dns.provider || 'unknown provider'}) ${how}.${dns.note ? ` ${dns.note}` : ''}`,
-    fix, 'Your DNS lookups may be readable');
+  return check('dns-plaintext', 'warn', 'medium',
+    `DNS goes to ${servers}${who} without encryption, so every network on the way, including your internet provider, can read these lookups.${dns.note ? ` ${dns.note}` : ''}`,
+    fix, 'Your DNS lookups are not encrypted');
 }
 
 function checkAdminDefault(ctx) {
@@ -262,7 +350,11 @@ function checkLocationMap(ctx) {
 
 function checkMacPrivacy(ctx) {
   const a = ctx.wifiAdapter;
-  if (!a || !a.connected || !a.mac) return check('mac-privacy', 'unknown', 'low', 'This computer is not connected over Wi-Fi, so its Wi-Fi address could not be checked.');
+  if (!a) return check('mac-privacy', 'unknown', 'low', 'The Wi-Fi adapter could not be read, so its Wi-Fi address could not be checked.');
+  const adapterErr = Array.isArray(a.errors) && a.errors.length ? a.errors[0] : null;
+  if (!a.connected && adapterErr) return check('mac-privacy', 'unknown', 'low', `The Wi-Fi adapter could not be read (${adapterErr}), so its Wi-Fi address could not be checked.`);
+  if (!a.connected || !a.mac) return check('mac-privacy', 'unknown', 'low', 'This computer is not connected over Wi-Fi, so its Wi-Fi address could not be checked.');
+  if (a.randomized == null) return check('mac-privacy', 'unknown', 'low', `Bastion could not tell whether the Wi-Fi address ${a.mac} is private or the factory one.`);
   if (a.randomized) return check('mac-privacy', 'ok', 'low', `This computer uses a private (randomized) Wi-Fi address ${a.mac}.`, null, 'This computer uses a private Wi-Fi address');
   const steps = isWin
     ? ['Open Settings > Network & internet > Wi-Fi.', 'Turn on "Random hardware addresses" (and for this network under its properties, choose On or Change daily).', 'Reconnect to the network.']
@@ -305,13 +397,16 @@ function checkUnknownDevices(ctx) {
   const randomized = others.filter((d) => d.randomizedMac);
   const unknownVendor = others.filter((d) => !d.randomizedMac && !d.vendor);
   const total = randomized.length + unknownVendor.length;
+  // sweepNote: only part of the subnet was swept, or the sweep could not run.
+  const partial = typeof list.sweepNote === 'string' && list.sweepNote ? ` ${list.sweepNote}` : '';
   if (!others.length) {
     const errs = Array.isArray(list.errors) ? list.errors : [];
+    if (partial) return check('unknown-devices', 'unknown', 'low', `No other devices were found, but the search was incomplete.${partial}`);
     if (errs.length) return check('unknown-devices', 'unknown', 'low', `Device discovery did not complete (${errs[0]}), so Bastion cannot tell who is on your network.`);
     return check('unknown-devices', 'ok', 'info', 'No other devices answered on your network during this scan. Devices that are asleep or switched off do not show up.', null, 'No other devices answered');
   }
   if (!total) {
-    return check('unknown-devices', 'ok', 'info', `All ${others.length} other device${others.length === 1 ? '' : 's'} seen on your network have a recognised maker.`, null, 'Every device is identified');
+    return check('unknown-devices', 'ok', 'info', `All ${others.length} other device${others.length === 1 ? '' : 's'} seen on your network have a recognised maker.${partial}`, null, partial ? 'Every device found is identified' : 'Every device is identified');
   }
   const parts = [];
   if (randomized.length) parts.push(`${randomized.length} ${randomized.length === 1 ? 'uses' : 'use'} a private (randomized) address, which is normal for phones, tablets and laptops`);
@@ -326,7 +421,7 @@ function checkUnknownDevices(ctx) {
     open: 'router-admin',
   };
   return check('unknown-devices', 'warn', 'info',
-    `${total} of ${others.length} other device${others.length === 1 ? '' : 's'} could not be identified by maker: ${parts.join('; ')}.`,
+    `${total} of ${others.length} other device${others.length === 1 ? '' : 's'} could not be identified by maker: ${parts.join('; ')}.${partial}`,
     fix, `${total} device${total === 1 ? '' : 's'} could not be identified`);
 }
 
@@ -398,24 +493,30 @@ async function scan(onProgress) {
       result = runner.run(ctx);
     } catch (err) {
       errors.push(`Check ${def.id} failed: ${errMsg(err)}`);
-      result = check(def.id, 'unknown', 'info', `This check could not run: ${errMsg(err)}`);
+      result = failedCheck(def.id, err);
     }
     checks.push(result);
     emit({ index: i, total, id: def.id, title: result.title, status: result.status });
   }
 
   const [ports, upnp] = await Promise.all([sources.ports, sources.upnp]);
+  const { score, scoreNote, coverage } = scoreOf(checks);
   return {
     startedAt,
     finishedAt: new Date().toISOString(),
-    score: scoreOf(checks),
+    score,
+    scoreNote,
+    coverage,
     checks,
     upnpMappings: upnp
-      ? upnp.mappings.map((m) => ({ protocol: m.protocol, externalPort: m.externalPort, internalClient: m.internalClient, internalPort: m.internalPort, description: m.description }))
+      ? upnp.mappings.map((m) => ({
+          protocol: m.protocol, externalPort: m.externalPort, internalClient: m.internalClient, internalPort: m.internalPort,
+          description: m.description, enabled: m.enabled !== false,
+        }))
       : [],
     openPorts: ports ? ports.open : [],
     errors: [...new Set(errors)],
   };
 }
 
-module.exports = { scan, CHECKS, scoreOf };
+module.exports = { scan, CHECKS, scoreOf, WEIGHTS, _internal: { checkUpnp, checkDns, checkMacPrivacy, checkUnknownDevices, failedCheck } };

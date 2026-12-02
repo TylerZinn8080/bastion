@@ -232,20 +232,39 @@ function cmdQuote(arg) {
   return `"${s}"`;
 }
 
-function childEnv(id, extra) {
-  const env = { ...process.env, ...extra };
+// The CLI child gets only what it needs to start, find its own login and
+// reach its provider - not Bastion's whole environment (tokens, cloud keys,
+// ANTHROPIC_BASE_URL-style overrides). Names are compared case-insensitively
+// (Windows). API keys are deliberately absent: the subscription path must not
+// silently switch to an API key (Claude Code prefers ANTHROPIC_API_KEY).
+const CHILD_ENV_ALLOW = new Set([
+  // process basics
+  'PATH', 'HOME', 'USER', 'LOGNAME', 'USERNAME', 'SHELL', 'TMPDIR', 'TMP', 'TEMP', 'LANG', 'LANGUAGE',
+  // Windows basics (node, cmd shims, %APPDATA% npm installs)
+  'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'SYSTEMROOT', 'WINDIR', 'SYSTEMDRIVE', 'COMSPEC', 'PATHEXT',
+  'HOMEDRIVE', 'HOMEPATH', 'PROGRAMDATA', 'PROGRAMFILES', 'PROGRAMFILES(X86)', 'PROGRAMW6432',
+  // where the CLIs keep their login and config
+  'CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_STATE_HOME', 'XDG_CACHE_HOME',
+  'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS', // Linux keyring (Secret Service) access
+  // networks that need a proxy or a company root certificate
+  'HTTPS_PROXY', 'HTTP_PROXY', 'NO_PROXY', 'ALL_PROXY', 'NODE_EXTRA_CA_CERTS', 'SSL_CERT_FILE', 'SSL_CERT_DIR',
+]);
+const CHILD_ENV_DENY = new Set(['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'OPENAI_API_KEY', 'CODEX_API_KEY']);
+
+function childEnv(id, extra, source = process.env) {
+  const env = {};
+  for (const [k, v] of Object.entries(source || {})) {
+    const up = k.toUpperCase();
+    if (typeof v !== 'string' || CHILD_ENV_DENY.has(up)) continue;
+    if (CHILD_ENV_ALLOW.has(up) || up.startsWith('LC_')) env[k] = v;
+  }
   // PATH gets the install locations too, so `#!/usr/bin/env node` shims work
   // when Bastion was started from the Dock.
   const key = Object.keys(env).find((k) => k.toUpperCase() === 'PATH') || 'PATH';
   env[key] = searchDirs().join(path.delimiter);
   env.NO_COLOR = '1';
-  if (!extra || !extra.ELECTRON_RUN_AS_NODE) delete env.ELECTRON_RUN_AS_NODE;
-  if (id === 'claude-cli') {
-    // Use the subscription login, not an API key that happens to be in the
-    // environment (Claude Code prefers ANTHROPIC_API_KEY when it is set).
-    delete env.ANTHROPIC_API_KEY;
-    delete env.ANTHROPIC_AUTH_TOKEN;
-  }
+  // Only set when launchPlan runs a .js shim with Electron's own binary.
+  if (extra && extra.ELECTRON_RUN_AS_NODE) env.ELECTRON_RUN_AS_NODE = String(extra.ELECTRON_RUN_AS_NODE);
   return env;
 }
 
@@ -549,6 +568,13 @@ async function askClaudeIn(exe, rd, { model, system, userText, signal }) {
   // - `--system-prompt-file` replaces Claude Code's coding-agent prompt with
   //   Bastion's (the file form avoids command-line length limits).
   // - Not `--bare`: bare mode never reads the subscription (OAuth) login.
+  // - KNOWN LIMITATION: Claude Code may still add the user's own global
+  //   ~/.claude/CLAUDE.md and auto-memory to what it sends to Anthropic.
+  //   `--bare` is the only flag whose help text (checked on 2.1.318) says it
+  //   skips CLAUDE.md auto-discovery and auto-memory, and it disables OAuth.
+  //   `--restricted` and `--setting-sources` say nothing about CLAUDE.md or
+  //   memory, so Bastion does not rely on them for this. The run dir is empty, so
+  //   no project CLAUDE.md is found. Revisit when a flag exists for this.
   const args = [
     '-p',
     '--output-format', 'json',
@@ -713,4 +739,4 @@ async function test(id, model, signal) {
   return ask(id, { model, system: 'You are a connectivity check. Reply with the single word OK.', userText: 'Reply with OK', signal });
 }
 
-module.exports = { SPECS, init, isCli, status, ask, test, killAll, findExecutable, launchPlan, MODEL_RE };
+module.exports = { SPECS, init, isCli, status, ask, test, killAll, findExecutable, launchPlan, childEnv, MODEL_RE };

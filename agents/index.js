@@ -208,7 +208,8 @@ async function ask(id, question, snapshot) {
     const blocked = notReady();
     const model = currentModel(id);
     if (blocked) return { ...base, model, error: blocked };
-    const q = typeof question === 'string' ? question.trim() : '';
+    // Capped here too: redaction runs synchronously in the main process.
+    const q = typeof question === 'string' ? question.slice(0, prompt.LIMITS.questionRaw).trim() : '';
     if (!q) return { ...base, model, error: 'Type a question first.' };
     let apiKey = null;
     if (!isCliProvider(id)) {

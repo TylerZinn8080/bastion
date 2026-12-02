@@ -56,6 +56,25 @@ async function readArp() {
 
 // ---------- ARP warm-up sweep ----------
 
+const SWEEP_MIN_PREFIX = 24; // never more than 254 hosts
+
+// Pure: which block gets swept, and a note when that is not the whole subnet.
+// { prefix, network, note } - note is null when the sweep covers the full subnet.
+function sweepPlan(ip, prefix) {
+  if (!isIPv4(ip)) return { prefix: null, network: null, note: null };
+  const known = Number.isInteger(prefix) && prefix > 0 && prefix <= 32;
+  const p = known ? Math.max(prefix, SWEEP_MIN_PREFIX) : SWEEP_MIN_PREFIX;
+  const network = `${intToIp((ipToInt(ip) & prefixToMask(p)) >>> 0)}/${p}`;
+  let note = null;
+  if (!known) {
+    note = `The size of this network could not be read, so only the addresses in ${network} were checked for devices. Devices outside that range can be missing from the list.`;
+  } else if (prefix < SWEEP_MIN_PREFIX) {
+    const full = `${intToIp((ipToInt(ip) & prefixToMask(prefix)) >>> 0)}/${prefix}`;
+    note = `This network (${full}) has ${(2 ** (32 - prefix) - 2).toLocaleString('en-US')} addresses; only the 254 in ${network} were checked for devices. Devices elsewhere on the network show up only if this computer talked to them recently.`;
+  }
+  return { prefix: p, network, note };
+}
+
 // The ARP table only lists devices this computer talked to recently. Sending one tiny UDP
 // datagram to the discard port of every address in the local /24 makes the OS resolve each
 // address via ARP, so devices that are present show up. Stays on the local network.
@@ -65,7 +84,7 @@ function sweepSubnet(ip, prefix, waitMs = 2000) {
       resolve(false);
       return;
     }
-    const p = Math.max(prefix || 24, 24); // never more than 254 hosts
+    const p = sweepPlan(ip, prefix).prefix;
     const mask = prefixToMask(p);
     const net = ipToInt(ip) & mask;
     const hosts = [];
@@ -153,10 +172,22 @@ async function reverseNames(ips, gateway) {
 async function devices(opts = {}) {
   const sweep = opts.sweep !== false;
   const errors = [];
+  let sweepNote = null;
   try {
     const route = await defaultRoute();
     errors.push(...route.errors);
-    if (sweep && route.ip) await sweepSubnet(route.ip, route.prefix);
+    if (sweep && route.ip) {
+      const plan = sweepPlan(route.ip, route.prefix);
+      if (plan.note && isPrivateIPv4(route.ip)) {
+        sweepNote = plan.note;
+        errors.push(plan.note);
+      }
+      const swept = await sweepSubnet(route.ip, route.prefix);
+      if (!swept) {
+        sweepNote = 'The device sweep could not run, so the list only shows devices this computer talked to recently.';
+        errors.push(sweepNote);
+      }
+    }
     const arp = await readArp();
     errors.push(...arp.errors);
 
@@ -202,6 +233,7 @@ async function devices(opts = {}) {
     // The contract types this as Device[]; problems ride along as an enumerable `errors` property,
     // which survives Electron's structured clone over IPC (JSON.stringify drops it).
     list.errors = errors;
+    list.sweepNote = sweepNote; // set when only part of the subnet was swept
     return list;
   } catch (err) {
     errors.push(`Device discovery failed: ${errMsg(err)}`);
@@ -211,4 +243,4 @@ async function devices(opts = {}) {
   }
 }
 
-module.exports = { devices, readArp, sweepSubnet, _internal: { parseArpWindows, parseArpMac } };
+module.exports = { devices, readArp, sweepSubnet, _internal: { parseArpWindows, parseArpMac, sweepPlan } };

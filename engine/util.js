@@ -165,6 +165,25 @@ function isPrivateIPv4(ip) {
   return a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 169 && b === 254);
 }
 
+// RFC 1918 only (no link-local): the address ranges a home router hands out.
+function isRfc1918(ip) {
+  if (!isIPv4(ip)) return false;
+  const [a, b] = ip.split('.').map(Number);
+  return a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
+}
+
+// IPv6 unique local address (fc00::/7), with or without URL brackets.
+function isUlaIPv6(ip) {
+  if (typeof ip !== 'string') return false;
+  const s = ip.replace(/^\[|\]$/g, '').toLowerCase();
+  return s.includes(':') && /^f[cd][0-9a-f]{0,2}:/.test(s);
+}
+
+// A literal address that can only be on the local network and is not link-local (169.254/16, fe80::/10).
+function isLanHost(host) {
+  return isRfc1918(host) || isUlaIPv6(host);
+}
+
 function isLoopback(ip) {
   if (!ip) return false;
   const s = String(ip).replace(/^\[|\]$/g, '').toLowerCase();
@@ -211,25 +230,45 @@ function errMsg(err) {
   return String((err && err.message) || err);
 }
 
-// Plain HTTP for talking to devices on the local network (routers often send
-// slightly malformed HTTP, so the lenient parser is used). Never used for the internet.
+// Plain HTTP for talking to devices on the local network. Never used for the internet.
+//
+// Node's strict HTTP parser is used first. Some routers send slightly malformed responses (bare LF,
+// spaces in header names, duplicate Content-Length); only when the strict parser rejects a reply from
+// a literal LAN address is the request repeated once with the lenient parser. That is safe here
+// because Bastion is the client, the body is size-capped and time-limited, the response is only
+// read (never forwarded), and the lenient parser's known risk is request smuggling through proxies,
+// which does not apply to a one-shot client connection.
+//
+// Resolves { status, body, error, truncated }. truncated is true when the body was longer than maxBytes
+// and was cut.
 function httpRequest(url, opts = {}) {
+  return httpOnce(url, opts, false).then((res) => (wantsLenientRetry(res, opts) ? httpOnce(url, opts, true) : res));
+}
+
+// Retry with the lenient parser only for a strict-parser rejection from a literal LAN address.
+function wantsLenientRetry(res, opts = {}) {
+  return Boolean(res && res.parseError && res.lanHost && opts.allowLenient !== false);
+}
+
+function httpOnce(url, opts, lenient) {
   const { method = 'GET', headers = {}, body = null, timeout = 3000, maxBytes = 2 * 1024 * 1024, privateOnly = false } = opts;
   return new Promise((resolve) => {
     let u;
     try {
       u = new URL(url);
     } catch {
-      resolve({ status: 0, body: '', error: `Invalid URL: ${url}` });
+      resolve({ status: 0, body: '', error: `Invalid URL: ${url}`, truncated: false });
       return;
     }
     if (u.protocol !== 'http:') {
-      resolve({ status: 0, body: '', error: `Only plain HTTP on the local network is supported: ${url}` });
+      resolve({ status: 0, body: '', error: `Only plain HTTP on the local network is supported: ${url}`, truncated: false });
       return;
     }
-    // privateOnly: the host must be a literal private IPv4 address, so nothing leaves the local network.
-    if (privateOnly && !isPrivateIPv4(u.hostname)) {
-      resolve({ status: 0, body: '', error: `Refused a request outside the local network: ${url}` });
+    const host = u.hostname.replace(/^\[|\]$/g, '');
+    const lanHost = isLanHost(host);
+    // privateOnly: the host must be a literal RFC 1918 / ULA address, so nothing leaves the local network.
+    if (privateOnly && !lanHost) {
+      resolve({ status: 0, body: '', error: `Refused a request outside the local network: ${url}`, truncated: false });
       return;
     }
     let settled = false;
@@ -237,7 +276,7 @@ function httpRequest(url, opts = {}) {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      resolve(result);
+      resolve({ truncated: false, lanHost, ...result });
     };
     let req;
     const timer = setTimeout(() => {
@@ -250,25 +289,39 @@ function httpRequest(url, opts = {}) {
       if (payload) h['Content-Length'] = payload.length;
       req = http.request(
         {
-          hostname: u.hostname,
+          hostname: host,
           port: u.port || 80,
           path: (u.pathname || '/') + (u.search || ''),
           method,
           headers: h,
-          insecureHTTPParser: true,
+          insecureHTTPParser: lenient,
         },
         (res) => {
           const chunks = [];
           let size = 0;
+          let truncated = false;
           res.on('data', (c) => {
+            if (truncated) return;
+            if (size + c.length > maxBytes) {
+              chunks.push(c.subarray(0, maxBytes - size));
+              size = maxBytes;
+              truncated = true;
+              // Stop reading: a hostile device must not keep us busy with an endless body.
+              finish({ status: res.statusCode || 0, body: Buffer.concat(chunks).toString('utf8'), error: null, truncated: true });
+              req.destroy();
+              return;
+            }
             size += c.length;
-            if (size <= maxBytes) chunks.push(c);
+            chunks.push(c);
           });
           res.on('end', () => finish({ status: res.statusCode || 0, body: Buffer.concat(chunks).toString('utf8'), error: null }));
           res.on('error', (err) => finish({ status: 0, body: '', error: errMsg(err) }));
         },
       );
-      req.on('error', (err) => finish({ status: 0, body: '', error: `HTTP ${method} ${url}: ${errMsg(err)}` }));
+      req.on('error', (err) => {
+        const parseError = Boolean(err && typeof err.code === 'string' && err.code.startsWith('HPE_'));
+        finish({ status: 0, body: '', error: `HTTP ${method} ${url}: ${errMsg(err)}`, parseError });
+      });
       if (payload) req.write(payload);
       req.end();
     } catch (err) {
@@ -277,39 +330,134 @@ function httpRequest(url, opts = {}) {
   });
 }
 
-// ---------- XML (regex based, namespace tolerant) ----------
+// ---------- XML (indexOf based, namespace tolerant) ----------
+//
+// Router descriptions and SOAP answers come from any device on the LAN that answers SSDP, so the
+// scanner must stay linear on hostile input: no backtracking regexes over the body. Every search
+// below only moves forward with indexOf, and once an opening tag has no closing tag after it,
+// no later one can either, so the scan stops instead of rescanning the tail.
+
+const CDATA_OPEN = '<![CDATA[';
+const CDATA_CLOSE = ']]>';
+
+function stripCdata(s) {
+  let out = '';
+  let pos = 0;
+  for (;;) {
+    const start = s.indexOf(CDATA_OPEN, pos);
+    if (start < 0) break;
+    const end = s.indexOf(CDATA_CLOSE, start + CDATA_OPEN.length);
+    if (end < 0) break; // unterminated: keep the rest as text
+    out += s.slice(pos, start) + s.slice(start + CDATA_OPEN.length, end);
+    pos = end + CDATA_CLOSE.length;
+  }
+  return out + s.slice(pos);
+}
 
 function xmlDecode(s) {
-  return String(s)
-    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
+  return stripCdata(String(s))
     .replace(/&lt;/g, '<')
     .replace(/&gt;/g, '>')
     .replace(/&quot;/g, '"')
     .replace(/&apos;/g, "'")
-    .replace(/&#(\d+);/g, (_m, d) => String.fromCharCode(Number(d)))
-    .replace(/&#x([0-9a-f]+);/gi, (_m, h) => String.fromCharCode(parseInt(h, 16)))
+    .replace(/&#(\d{1,7});/g, (_m, d) => safeCodePoint(Number(d)))
+    .replace(/&#x([0-9a-f]{1,6});/gi, (_m, h) => safeCodePoint(parseInt(h, 16)))
     .replace(/&amp;/g, '&')
     .trim();
 }
 
-function escapeRe(s) {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+function safeCodePoint(n) {
+  try {
+    return String.fromCodePoint(n);
+  } catch {
+    return '';
+  }
+}
+
+function isNameChar(code) {
+  // [A-Za-z0-9_:.-]
+  return (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code === 95 || code === 58 || code === 46 || code === 45;
+}
+
+// Reads the tag name starting at `i` and returns { local, end } where local is the lower-cased
+// name without its namespace prefix.
+function readName(lower, i) {
+  let j = i;
+  while (j < lower.length && isNameChar(lower.charCodeAt(j))) j++;
+  const full = lower.slice(i, j);
+  const colon = full.indexOf(':');
+  return { local: colon >= 0 ? full.slice(colon + 1) : full, end: j };
+}
+
+function isSpace(code) {
+  return code === 32 || code === 9 || code === 10 || code === 13;
+}
+
+// Finds the first </name> (any prefix, optional whitespace before '>') at or after `from`.
+// Returns { start, end } (end is just past '>') or null.
+function findClose(lower, name, from) {
+  let pos = from;
+  for (;;) {
+    const lt = lower.indexOf('</', pos);
+    if (lt < 0) return null;
+    const { local, end } = readName(lower, lt + 2);
+    let k = end;
+    while (k < lower.length && isSpace(lower.charCodeAt(k))) k++;
+    if (local === name && lower.charCodeAt(k) === 62 /* > */) return { start: lt, end: k + 1 };
+    pos = lt + 2;
+  }
+}
+
+// Lower-cases A-Z only. String#toLowerCase can change the length (e.g. U+0130 becomes two code
+// units), which would shift every offset used to slice the original text.
+function asciiLower(s) {
+  return s.replace(/[A-Z]+/g, (m) => m.toLowerCase());
+}
+
+// Yields raw inner text of every <name ...>...</name> (non-nested, first closing tag wins).
+function scanBlocks(xml, name, limit) {
+  const src = typeof xml === 'string' ? xml : String(xml || '');
+  const lower = asciiLower(src);
+  const want = asciiLower(String(name));
+  const out = [];
+  let pos = 0;
+  while (out.length < limit) {
+    const lt = lower.indexOf('<', pos);
+    if (lt < 0) break;
+    const c = lower.charCodeAt(lt + 1);
+    if (c === 47 /* / */ || c === 33 /* ! */ || c === 63 /* ? */) {
+      pos = lt + 1;
+      continue;
+    }
+    const { local, end } = readName(lower, lt + 1);
+    const after = lower.charCodeAt(end);
+    if (local !== want || !(after === 62 || isSpace(after))) {
+      pos = lt + 1;
+      continue;
+    }
+    const gt = lower.indexOf('>', end);
+    if (gt < 0) break;
+    if (lower.charCodeAt(gt - 1) === 47 /* self-closing <name/> */) {
+      pos = gt + 1;
+      continue;
+    }
+    const close = findClose(lower, want, gt + 1);
+    if (!close) break; // no closing tag anywhere after this one: none of the later ones can close either
+    out.push(src.slice(gt + 1, close.start));
+    pos = close.end;
+  }
+  return out;
 }
 
 // First <name>...</name> (any namespace prefix), decoded; null when missing.
 function xmlTag(xml, name) {
-  const re = new RegExp(`<(?:[\\w-]+:)?${escapeRe(name)}(?:\\s[^>]*)?>([\\s\\S]*?)</(?:[\\w-]+:)?${escapeRe(name)}\\s*>`, 'i');
-  const m = re.exec(xml || '');
-  return m ? xmlDecode(m[1]) : null;
+  const found = scanBlocks(xml, name, 1);
+  return found.length ? xmlDecode(found[0]) : null;
 }
 
 // Every <name>...</name> block, raw (not decoded) so it can be searched further.
-function xmlBlocks(xml, name) {
-  const re = new RegExp(`<(?:[\\w-]+:)?${escapeRe(name)}(?:\\s[^>]*)?>([\\s\\S]*?)</(?:[\\w-]+:)?${escapeRe(name)}\\s*>`, 'gi');
-  const out = [];
-  let m;
-  while ((m = re.exec(xml || ''))) out.push(m[1]);
-  return out;
+function xmlBlocks(xml, name, limit = 256) {
+  return scanBlocks(xml, name, limit);
 }
 
 function xmlEscape(s) {
@@ -334,6 +482,9 @@ module.exports = {
   maskToPrefix,
   sameSubnet,
   isPrivateIPv4,
+  isRfc1918,
+  isUlaIPv6,
+  isLanHost,
   isLoopback,
   isMulticastIPv4,
   withTimeout,
@@ -344,4 +495,5 @@ module.exports = {
   xmlTag,
   xmlBlocks,
   xmlEscape,
+  _internal: { httpOnce, wantsLenientRetry },
 };

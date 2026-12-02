@@ -4,19 +4,10 @@
 // (audio, never video), and the macOS microphone prompt. Speech is turned into text in the
 // renderer (renderer/js/voice/), on this computer; no audio ever reaches this process.
 
-const path = require('node:path');
-const { pathToFileURL } = require('node:url');
 const { session, systemPreferences } = require('electron');
 
-const RENDERER_DIR = pathToFileURL(path.join(__dirname, '..', 'renderer')).href + '/';
-
-// Bastion's own file:// page (renderer/...). Case-insensitive on Windows paths.
-function isOwnPage(url) {
-  if (typeof url !== 'string' || !url.startsWith('file://')) return false;
-  const u = process.platform === 'win32' ? url.toLowerCase() : url;
-  const base = process.platform === 'win32' ? RENDERER_DIR.toLowerCase() : RENDERER_DIR;
-  return u.startsWith(base);
-}
+// Bastion's own page check is shared with every IPC handler (electron/guard.js).
+const { isOwnPage, isTrustedSender } = require('./guard');
 
 function urlOf(webContents, details) {
   if (details && typeof details.requestingUrl === 'string' && details.requestingUrl) return details.requestingUrl;
@@ -71,7 +62,7 @@ async function ensureMicAccess() {
 function register(ipcMain) {
   ipcMain.handle('voice:ensure-mic-access', async (event) => {
     try {
-      if (!isOwnPage(event.senderFrame ? event.senderFrame.url : '')) return { granted: false, status: 'denied' };
+      if (!isTrustedSender(event)) return { granted: false, status: 'denied' };
       return await ensureMicAccess();
     } catch (err) {
       return { granted: false, status: 'unknown', error: String((err && err.message) || err) };

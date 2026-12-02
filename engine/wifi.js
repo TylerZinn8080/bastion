@@ -107,6 +107,14 @@ function isNomap(ssid) {
   return s.endsWith('_nomap') || s.includes('_optout');
 }
 
+// Rule 4: a dBm value derived from a percentage is an estimate, never a measurement.
+// Returns { rssi, rssiSource } for a reported dBm (measured) or a percentage (estimated).
+function signalReading(dbm, pct) {
+  if (Number.isFinite(dbm) && dbm < 0) return { rssi: dbm, rssiSource: 'measured' };
+  const est = pctToRssi(pct);
+  return est == null ? { rssi: null, rssiSource: null } : { rssi: est, rssiSource: 'estimated' };
+}
+
 function pctToRssi(pct) {
   if (!Number.isFinite(pct)) return null;
   return Math.round(pct / 2 - 100);
@@ -157,6 +165,7 @@ function emptyInfo(supported, errors) {
     txMbps: null,
     security: null,
     nomap: null,
+    rssiSource: null,
     errors,
   };
 }
@@ -247,8 +256,8 @@ function infoFromWinBlock(f) {
   const ssid = f.ssid != null && f.ssid !== '' ? f.ssid : null;
   const channel = num(f.channel);
   const signalPct = num(f.signal);
-  const rssiLine = num(f.rssi);
-  const rssi = Number.isFinite(rssiLine) && rssiLine < 0 ? rssiLine : pctToRssi(signalPct);
+  // netsh reports a percentage; only some builds also print a real "Rssi" line in dBm.
+  const sig = signalReading(num(f.rssi), signalPct);
   const band = bandFromText(f.band) || bandFromChannel(channel);
   const security = f.auth ? (f.cipher ? `${f.auth} (${f.cipher})` : f.auth) : null;
   if (!ssid) errors.push('This computer is not connected to a Wi-Fi network right now.');
@@ -259,7 +268,8 @@ function infoFromWinBlock(f) {
     band: ssid ? band : null,
     channel: ssid ? channel : null,
     widthMHz: null, // netsh does not report channel width
-    rssi: ssid ? rssi : null,
+    rssi: ssid ? sig.rssi : null,
+    rssiSource: ssid ? sig.rssiSource : null,
     signalPct: ssid ? signalPct : null,
     rxMbps: ssid ? num(f.rx) : null,
     txMbps: ssid ? num(f.tx) : null,
@@ -348,7 +358,7 @@ function parseWinNetworks(text) {
       channel: n.channel,
       band: n.band || bandFromChannel(n.channel) || 'unknown',
       signalPct: n.signal,
-      rssi: pctToRssi(n.signal),
+      ...signalReading(null, n.signal),
       widthMHz: null,
     }));
 }
@@ -545,6 +555,7 @@ async function wifiInfoMac(airport) {
     channel: ch.channel,
     widthMHz: ch.widthMHz,
     rssi: sig.rssi,
+    rssiSource: Number.isFinite(sig.rssi) ? 'measured' : null, // system_profiler reports real dBm
     signalPct: rssiToPct(sig.rssi),
     rxMbps: rate, // macOS reports a single negotiated rate
     txMbps: rate,
@@ -575,6 +586,7 @@ async function surveyMac(airport) {
       band: ch.band || 'unknown',
       signalPct: rssiToPct(sig.rssi),
       rssi: sig.rssi,
+      rssiSource: Number.isFinite(sig.rssi) ? 'measured' : null,
       widthMHz: ch.widthMHz,
     });
   }
@@ -590,6 +602,7 @@ async function surveyMac(airport) {
         band: ch.band || 'unknown',
         signalPct: rssiToPct(sig.rssi),
         rssi: sig.rssi,
+        rssiSource: Number.isFinite(sig.rssi) ? 'measured' : null,
         widthMHz: ch.widthMHz,
         own: true,
       });
@@ -800,6 +813,7 @@ async function wifiSurvey() {
         band: n.band,
         signalPct: n.signalPct,
         rssi: n.rssi,
+        rssiSource: n.rssiSource || null,
         own: Boolean(n.own), // extra field: the user's own router, not counted as a neighbour
       })),
       congestion: buildCongestion(networks, current),
@@ -816,5 +830,5 @@ module.exports = {
   wifiInfo,
   wifiSurvey,
   // exported for tests
-  _internal: { parseWinInterfaces, parseWinNetworks, parseMacChannel, parseMacSignal, occupied5, recommend, decodeOutput, siblingBssid, winScanProblem },
+  _internal: { signalReading, infoFromWinBlock, pctToRssi, parseWinInterfaces, parseWinNetworks, parseMacChannel, parseMacSignal, occupied5, recommend, decodeOutput, siblingBssid, winScanProblem },
 };

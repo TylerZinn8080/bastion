@@ -5,21 +5,14 @@ export const PREFS_KEY = 'bastion.prefs';
 export const PREFS_EVENT = 'bastion:prefs';
 
 export const DEFAULT_PREFS = {
-  scanDepth: 'standard',      // 'quick' | 'standard' | 'deep'
   alertSensitivity: 'normal', // 'low' | 'normal' | 'high'
   watchMinutes: 15,           // 5-60
-  scanOnOpen: true,          // the shell currently scans on every launch; see the hint in the UI
+  scanOnOpen: false,         // app.js boot() scans on open only when the stored value is exactly true
   advancedEvidence: false,
 };
 
-const DEPTHS = ['quick', 'standard', 'deep'];
 const SENSITIVITIES = ['low', 'normal', 'high'];
 
-const DEPTH_TEXT = {
-  quick: 'Quick: the router checks only. Fastest.',
-  standard: 'Standard: router checks plus the common service ports.',
-  deep: 'Deep: every check and the widest port sweep. Slowest.',
-};
 const SENS_TEXT = {
   low: 'Low: only open backdoors are worth a message.',
   normal: 'Normal: open backdoors and anything that needs a look.',
@@ -61,7 +54,7 @@ export function readPrefs() {
     saved = null;
   }
   const p = Object.assign({}, DEFAULT_PREFS, saved && typeof saved === 'object' ? saved : {});
-  if (!DEPTHS.includes(p.scanDepth)) p.scanDepth = DEFAULT_PREFS.scanDepth;
+  delete p.scanDepth; // removed: the scanner has a single check set, so the control changed nothing
   if (!SENSITIVITIES.includes(p.alertSensitivity)) p.alertSensitivity = DEFAULT_PREFS.alertSensitivity;
   p.watchMinutes = clampMinutes(p.watchMinutes);
   p.scanOnOpen = !!p.scanOnOpen;
@@ -162,11 +155,6 @@ export function mount(el, ctx) {
           <span class="st-meta">Saved on this computer</span>
         </div>
         <div class="st-prefs">
-          <div class="st-pref">
-            <label class="gk-slider" data-ticks="3" data-tick-labels="Quick,Standard,Deep"><span>Scan depth</span><input type="range" min="0" max="2" step="1" data-pref="depth" aria-valuetext="Standard"></label>
-            <output class="st-out" data-out="depth"></output>
-            <p class="st-fine" data-hint="depth"></p>
-          </div>
           <div class="st-pref">
             <label class="gk-slider" data-ticks="3" data-tick-labels="Low,Normal,High"><span>Alert sensitivity</span><input type="range" min="0" max="2" step="1" data-pref="sens"></label>
             <output class="st-out" data-out="sens"></output>
@@ -583,31 +571,25 @@ export function mount(el, ctx) {
   }
 
   // ---------- preferences ----------
-  const depthIn = $('[data-pref="depth"]');
   const sensIn = $('[data-pref="sens"]');
   const watchIn = $('[data-pref="watch"]');
   const toggles = el.querySelectorAll('[data-toggle]');
 
   function paintPrefs() {
     const p = readPrefs();
-    depthIn.value = String(DEPTHS.indexOf(p.scanDepth));
     sensIn.value = String(SENSITIVITIES.indexOf(p.alertSensitivity));
     watchIn.value = String(p.watchMinutes);
-    $('[data-out="depth"]').textContent = cap(p.scanDepth);
     $('[data-out="sens"]').textContent = cap(p.alertSensitivity);
     $('[data-out="watch"]').textContent = p.watchMinutes + ' min';
-    $('[data-hint="depth"]').textContent = DEPTH_TEXT[p.scanDepth] + ' Not applied yet: the scanner currently runs the same full check set at every depth.';
     $('[data-hint="sens"]').textContent = SENS_TEXT[p.alertSensitivity] + ' Used by watch mode to decide what to report.';
-    depthIn.setAttribute('aria-valuetext', p.scanDepth);
     sensIn.setAttribute('aria-valuetext', p.alertSensitivity);
     watchIn.setAttribute('aria-valuetext', p.watchMinutes + ' minutes');
     toggles.forEach((t) => t.setAttribute('aria-checked', String(!!p[t.dataset.toggle])));
     const openHint = $('[data-hint="open"]');
     openHint.hidden = p.scanOnOpen;
-    openHint.textContent = p.scanOnOpen ? '' : 'Off is not applied yet: Bastion still runs a scan each time it opens.';
+    openHint.textContent = p.scanOnOpen ? '' : 'Off: Bastion waits for you to press Scan after it opens.';
   }
 
-  depthIn.addEventListener('input', () => { writePrefs({ scanDepth: DEPTHS[Number(depthIn.value)] || 'standard' }); paintPrefs(); });
   sensIn.addEventListener('input', () => { writePrefs({ alertSensitivity: SENSITIVITIES[Number(sensIn.value)] || 'normal' }); paintPrefs(); });
   watchIn.addEventListener('input', () => { writePrefs({ watchMinutes: clampMinutes(watchIn.value) }); paintPrefs(); });
 

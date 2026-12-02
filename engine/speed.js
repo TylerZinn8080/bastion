@@ -11,7 +11,8 @@
 //   (OS and HTTP buffers absorb megabytes), so each request is timed until Cloudflare answers,
 //   and its bytes are spread evenly over its own duration. Summing that over all streams gives the
 //   link rate in each time window without double counting; the result is the 90th percentile.
-// Resolves with a SpeedResult and never throws; problems go in errors[].
+// Resolves with a SpeedResult and never throws; problems go in errors[]. A phase that failed or was
+// cancelled is null (not measured) with a sentence in errors[], never 0.
 
 const crypto = require('node:crypto');
 
@@ -45,15 +46,18 @@ function nowMs() {
   return performance.now();
 }
 
+// Fetch used for every request; replaceable in tests so they never touch the network.
+let fetchImpl = (...args) => globalThis.fetch(...args);
+
 function percentile(values, p) {
-  if (!values.length) return 0;
+  if (!values.length) return null;
   const sorted = [...values].sort((a, b) => a - b);
   const idx = Math.min(sorted.length - 1, Math.max(0, Math.ceil((p / 100) * sorted.length) - 1));
   return sorted[idx];
 }
 
 function median(values) {
-  if (!values.length) return 0;
+  if (!values.length) return null;
   const s = [...values].sort((a, b) => a - b);
   const mid = Math.floor(s.length / 2);
   return s.length % 2 ? s[mid] : (s[mid - 1] + s[mid]) / 2;
@@ -129,7 +133,7 @@ async function runPing(signal, emit, state) {
     const timer = setTimeout(() => c.abort(), PING_TIMEOUT);
     const t0 = nowMs();
     try {
-      const res = await fetch(`${BASE}/__down?bytes=0&measId=${measId()}`, { signal: c.signal, cache: 'no-store' });
+      const res = await fetchImpl(`${BASE}/__down?bytes=0&measId=${measId()}`, { signal: c.signal, cache: 'no-store' });
       const t1 = nowMs();
       noteServer(res, state);
       if (res.status === 429) state.rateLimited = true;
@@ -152,9 +156,16 @@ async function runPing(signal, emit, state) {
     }
   }
   if (!rtts.length) return null;
+  return pingStats(rtts);
+}
+
+// Median RTT and mean absolute difference between consecutive RTTs. Jitter needs two samples;
+// with one it is null (not measured), never 0.
+function pingStats(rtts) {
+  if (!Array.isArray(rtts) || !rtts.length) return null;
   let diff = 0;
   for (let i = 1; i < rtts.length; i++) diff += Math.abs(rtts[i] - rtts[i - 1]);
-  return { pingMs: round1(median(rtts)), jitterMs: rtts.length > 1 ? round1(diff / (rtts.length - 1)) : 0 };
+  return { pingMs: round1(median(rtts)), jitterMs: rtts.length > 1 ? round1(diff / (rtts.length - 1)) : null };
 }
 
 // ---------- download ----------
@@ -167,7 +178,7 @@ async function runDownload(signal, emit, state) {
   let bytes = 0;
   let lastAt = start; // when the most recent bytes arrived
   let warm = null; // { t, bytes } at the end of warm-up
-  let live = 0;
+  let live = null; // Mbps of the latest full window; null until one exists
   let firstError = null;
 
   const endWarmup = (t) => {
@@ -187,11 +198,11 @@ async function runDownload(signal, emit, state) {
     }
     if (bytes >= DOWN_BYTE_CAP) phase.abort();
     const progress = Math.min(1, Math.max((t - start) / PHASE_MS, bytes / DOWN_BYTE_CAP));
-    emit({ phase: 'download', mbps: round2(live), progress });
+    emit({ phase: 'download', mbps: live == null ? null : round2(live), progress });
   };
 
   const one = async (size) => {
-    const res = await fetch(`${BASE}/__down?bytes=${Math.round(size)}&measId=${measId()}`, {
+    const res = await fetchImpl(`${BASE}/__down?bytes=${Math.round(size)}&measId=${measId()}`, {
       signal: phase.signal,
       cache: 'no-store',
     });
@@ -233,7 +244,7 @@ async function runDownload(signal, emit, state) {
     clearInterval(ticker);
   }
 
-  if (bytes === 0) return { mbps: 0, error: firstError || 'no data received', warning: null };
+  if (bytes === 0) return { mbps: null, error: firstError || 'no data was received', warning: null };
   let mbps;
   if (samples.length >= 3) {
     mbps = percentile(samples, 90);
@@ -246,6 +257,13 @@ async function runDownload(signal, emit, state) {
     mbps = (bytes * 8) / (Math.max(1, lastAt - start) / 1000) / 1e6;
   }
   const warning = firstError ? `some download streams failed (${firstError}), so the result may read low.` : null;
+  return finishPhase(mbps, warning);
+}
+
+// A phase result is only a measurement when the rate is a positive finite number; anything else
+// (a zero-length window, NaN, Infinity) is null with a reason, never 0.
+function finishPhase(mbps, warning) {
+  if (!Number.isFinite(mbps) || mbps <= 0) return { mbps: null, error: 'data moved, but there was no usable measurement', warning: null };
   return { mbps: round2(mbps), error: null, warning };
 }
 
@@ -273,7 +291,7 @@ async function runUpload(signal, emit, state) {
   let issued = 0;
   let completedBytes = 0;
   let warmAt = start + WARMUP_MS; // moved earlier when the first large request starts
-  let live = 0;
+  let live = null; // null until the first upload is confirmed
   let firstError = null;
   const bodies = new Map();
   const bodyFor = (size) => {
@@ -288,6 +306,7 @@ async function runUpload(signal, emit, state) {
       const overlap = Math.min(b, r.t1) - Math.max(a, r.t0);
       if (overlap > 0) bytes += (r.bytes * overlap) / (r.t1 - r.t0);
     }
+    if (!(b > a)) return 0; // empty window: no rate (finishPhase turns a 0 result into null)
     return (bytes * 8) / ((b - a) / 1000) / 1e6;
   };
 
@@ -299,7 +318,7 @@ async function runUpload(signal, emit, state) {
       live = rateIn(Math.max(start, lastEnd - 1000), lastEnd);
     }
     const progress = Math.min(1, Math.max((t - start) / PHASE_MS, issued / UP_BYTE_CAP));
-    emit({ phase: 'upload', mbps: round2(live), progress });
+    emit({ phase: 'upload', mbps: live == null ? null : round2(live), progress });
   };
 
   const stream = async (idx) => {
@@ -317,7 +336,7 @@ async function runUpload(signal, emit, state) {
       if (step >= UP_WARM_STEP && t0 < warmAt) warmAt = t0;
       let res;
       try {
-        res = await fetch(`${BASE}/__up?measId=${measId()}`, {
+        res = await fetchImpl(`${BASE}/__up?measId=${measId()}`, {
           method: 'POST',
           body: bodyFor(size),
           signal: phase.signal,
@@ -360,7 +379,7 @@ async function runUpload(signal, emit, state) {
 
   if (completedBytes === 0) {
     return {
-      mbps: 0,
+      mbps: null,
       error: firstError || 'not even a 100 kB upload finished within 8 seconds, so the uplink is very slow (well under 1 Mbps) or stalled',
       warning: null,
     };
@@ -380,7 +399,7 @@ async function runUpload(signal, emit, state) {
       : firstError
         ? `some upload requests failed (${firstError}), so the result may read low.`
         : null;
-  return { mbps: round2(mbps), error: null, warning };
+  return finishPhase(mbps, warning);
 }
 
 // ---------- exports ----------
@@ -388,14 +407,14 @@ async function runUpload(signal, emit, state) {
 async function speedTest(onProgress) {
   const at = new Date().toISOString();
   if (current) {
-    return { pingMs: 0, jitterMs: 0, downMbps: 0, upMbps: 0, server: '', at, errors: ['A speed test is already running.'] };
+    return { ...emptyResult(at), errors: ['A speed test is already running, so this one was not started.'] };
   }
   const controller = new AbortController();
   current = { controller };
   const signal = controller.signal;
   const errors = [];
   const state = { server: null, firstError: null, rateLimited: false };
-  const result = { pingMs: 0, jitterMs: 0, downMbps: 0, upMbps: 0, server: '', at, errors };
+  const result = { ...emptyResult(at), errors };
 
   // Maps phase-local progress (0..1) to overall progress and never lets a listener break the test.
   const emit = (p) => {
@@ -420,25 +439,33 @@ async function speedTest(onProgress) {
           : 'Could not reach speed.cloudflare.com' + (state.firstError ? `: ${state.firstError}` : '') +
               '. Check that this computer is online and that a firewall or VPN is not blocking it.'
       );
+      errors.push('Ping, jitter, download and upload were not measured.');
       return result;
     }
     result.pingMs = ping.pingMs;
     result.jitterMs = ping.jitterMs;
+    // Not a failure of the test: a note, kept apart from errors[] so the UI does not warn about it.
+    if (ping.jitterMs == null) result.notes.push('Jitter was not measured: only one ping answered.');
 
     const down = await runDownload(signal, emit, state);
     if (signal.aborted) throw cancelled();
     result.downMbps = down.mbps;
-    if (down.error) errors.push('Download was not measured: ' + down.error);
+    if (down.error) errors.push('Download could not be measured: ' + down.error + '.');
     else if (down.warning) errors.push('Download: ' + down.warning);
 
     const up = await runUpload(signal, emit, state);
     if (signal.aborted) throw cancelled();
     result.upMbps = up.mbps;
-    if (up.error) errors.push('Upload was not measured: ' + up.error);
+    if (up.error) errors.push('Upload could not be measured: ' + up.error + '.');
     else if (up.warning) errors.push('Upload: ' + up.warning);
   } catch (err) {
-    if (isAbort(err) || signal.aborted) errors.push('Speed test cancelled. Values that were not finished are reported as 0.');
-    else errors.push('Speed test failed: ' + describe(err));
+    const missing = unmeasured(result);
+    const tail = missing.length ? ` ${listWords(missing)} ${missing.length === 1 ? 'was' : 'were'} not measured.` : '';
+    if (isAbort(err) || signal.aborted) {
+      result.cancelled = true;
+      errors.push('Speed test cancelled.' + tail);
+    }
+    else errors.push('Speed test failed: ' + describe(err) + '.' + tail);
   } finally {
     if (state.rateLimited && !errors.some((e) => e.includes('HTTP 429'))) errors.push('Cloudflare rate-limited part of the test (HTTP 429), so this result may read low. Wait a few minutes and run it again.');
     result.server = state.server || 'Cloudflare';
@@ -449,6 +476,23 @@ async function speedTest(onProgress) {
   return result;
 }
 
+// A result where nothing has been measured yet: every number null, never 0.
+function emptyResult(at) {
+  return { pingMs: null, jitterMs: null, downMbps: null, upMbps: null, server: '', at, errors: [], notes: [] };
+}
+
+const FIELD_WORDS = [['pingMs', 'Ping'], ['jitterMs', 'jitter'], ['downMbps', 'download'], ['upMbps', 'upload']];
+
+// Names of the result fields that are still null, in test order.
+function unmeasured(result) {
+  return FIELD_WORDS.filter(([k]) => result[k] == null).map(([, w]) => w);
+}
+
+function listWords(words) {
+  const w = words.map((x, i) => (i === 0 ? x[0].toUpperCase() + x.slice(1) : x.toLowerCase()));
+  return w.length <= 1 ? w.join('') : w.slice(0, -1).join(', ') + ' and ' + w[w.length - 1];
+}
+
 function cancelSpeedTest() {
   if (current) {
     current.controller.abort();
@@ -457,4 +501,21 @@ function cancelSpeedTest() {
   return { ok: false };
 }
 
-module.exports = { speedTest, cancelSpeedTest };
+module.exports = {
+  speedTest,
+  cancelSpeedTest,
+  // Pure helpers and a fetch hook, exported for tests only.
+  _test: {
+    percentile,
+    median,
+    pingStats,
+    serverDuration,
+    emptyResult,
+    finishPhase,
+    unmeasured,
+    listWords,
+    setFetch(fn) {
+      fetchImpl = typeof fn === 'function' ? fn : (...args) => globalThis.fetch(...args);
+    },
+  },
+};

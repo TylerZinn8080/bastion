@@ -30,7 +30,8 @@ async function openFix(target, shell) {
       }
       url = `http://${route.gateway}/`;
     } else if (isWin || isMac) {
-      url = (TARGETS[process.platform] || {})[target] || null;
+      const table = TARGETS[process.platform] || {};
+      url = typeof target === 'string' && Object.hasOwn(table, target) && typeof table[target] === 'string' ? table[target] : null;
     }
     if (!url) return { ok: false, error: `Unknown fix target: ${String(target)}` };
     await shell.openExternal(url);

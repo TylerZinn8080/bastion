@@ -9,7 +9,8 @@ electron/main.js        Window, menu, IPC handlers (thin: delegates to engine/ a
 electron/preload.js     contextBridge -> window.bastion (the only renderer <-> main surface)
 engine/*.js             Network engine. CommonJS, Node built-ins only, no native addons.
 engine/icons.js         App icons from installed applications. Main-process only (uses Electron's app/nativeImage/net).
-electron/support.js     Tips (Beyond Apps tip jar) and feedback. Main-process only; registers its own `support:*` IPC.
+electron/support.js     Feedback & help (pre-filled GitHub issue in the browser). Main-process only; registers its own `support:*` IPC.
+electron/guard.js       IPC sender check (own top frame only) and the openExternal URL allow-list.
 agents/*.js             AI providers + key storage. CommonJS.
 renderer/index.html     App shell. ES modules, importmap for three.
 renderer/styles/*.css   Design tokens, layout, glow kit
@@ -26,7 +27,7 @@ Renderer never touches Node. Main never touches the DOM.
 - Shell out only with `child_process.execFile` (never `exec` with interpolated strings). Timeouts on every call (default 8 s).
 - Parse command output defensively; never throw to the renderer. Engine functions resolve with data, and put problems in an `errors: string[]` field.
 - No admin rights required for anything read-only. Anything that would need admin is a "guided fix" (steps + a button that opens the right settings page or the router admin page), never a silent change.
-- Never send anything off the machine except: the speed test (Cloudflare speed endpoints), the public IP lookup (`https://api.ipify.org?format=json`), AI requests the user starts with their own key or through their own subscription CLI (below), the one-time provider icon download (below), and the tips and feedback requests the user starts on the Support screen (below).
+- Never send anything off the machine except: the speed test (Cloudflare speed endpoints), the public IP lookup (`https://api.ipify.org?format=json`), AI requests the user starts with their own key or through their own subscription CLI (below), the one-time provider icon download (below), and nothing else: feedback opens a GitHub new-issue page in the user's browser, which the user submits or not.
 - Provider icon download: only for a provider whose desktop app is not installed AND that has a saved API key, `engine/icons.js` fetches that provider's site icon once (`https://claude.ai`, `https://chatgpt.com`, `https://grok.com`: `/apple-touch-icon.png`, else `/favicon.ico`; 4 s timeout, PNG/JPEG/ICO only, max 512 KB) and keeps it in `<userData>/provider-icons.json`. A failed download is retried at most once a day.
 
 ## window.bastion (preload)
@@ -68,20 +69,17 @@ bastion.icons.forProcesses(list: { pid: number, process: string | null }[], opts
        icons: { [exe]: dataURL | null } }   // icons only for executables not in opts.known
 bastion.icons.providers()            -> { claude: dataURL | null, openai: dataURL | null, grok: dataURL | null }
 
-bastion.support.tipsProfile()        -> { ok: true, profile: TipsProfile } | { ok: false, error: string }
-bastion.support.startTip(req: TipRequest) -> { ok: true, url: string } | { ok: false, error: string }   // also opens the checkout in the browser
-bastion.support.sendFeedback(payload: FeedbackPayload) -> { ok: true, via: 'endpoint' | 'email' | 'saved', message: string } | { ok: false, error: string }
+bastion.support.sendFeedback(payload: FeedbackPayload) -> { ok: true, message: string } | { ok: false, error: string }   // opens a pre-filled GitHub new-issue page
+bastion.support.openIssues()         -> { ok: true } | { ok: false, error: string }
 bastion.support.systemInfo()         -> { ok: true, system: SystemInfo }   // exactly what "include app version and OS" attaches
 ```
 
-### Support (`support:*`, electron/support.js)
+### Feedback (`support:*`, electron/support.js)
 
-Ported from Cleanly (`services/tips.ts`, `services/feedback.ts`). Handlers never throw: `{ ok: true, ... }` or `{ ok: false, error }` (a plain sentence). Only Bastion's own `file://` page may call them. Endpoints are constants at the top of `electron/support.js` (empty string = channel off).
+Handlers never throw: `{ ok: true, ... }` or `{ ok: false, error }`. Only Bastion's own top-frame page may call them (`electron/guard.js`). Tipping was removed in this fork (it paid the original author).
 
-- Tips: `GET https://beyond-media.ai/api/tips?creator=beyond-apps` -> profile (presets filtered to min..max, at most 8; currency 3 letters), cached 10 min, concurrent loads share one request. `startTip` validates the amount against the profile (min..max, at most 2 decimals), cleans `name` (60) and `message` (280) of control characters, `POST`s `{ creator, amount, name, message, monthly, returnUrl }`, accepts only an `https:` checkout URL and opens it with `shell.openExternal`. One checkout at a time. 15 s timeout. Card details never touch Bastion (Stripe Checkout in the browser).
-- Feedback: validated in main (kind idea|bug|love; message 3..2000 chars after trim, same cap as the textarea; rating integer 1..5 or null; email optional, RFC-ish, max 254). Channel: `FEEDBACK_ENDPOINT` (POST JSON `{ kind, message, rating, email, system, app: 'bastion', version }`, 15 s) if set, else `mailto:contact@beyond-media.ai` with subject `Bastion feedback: <kind>` via `shell.openExternal` (rating, reply-to and system lines first; only the message is shortened until the percent-encoded body is at most 1700 chars, and then the full message is copied to the clipboard); if openExternal fails, or no email is configured, a JSON file in `<userData>/feedback` (result carries `path`; on mail failure the file is revealed). System info is opt-in only: the switch starts off for every kind, bugs just show a hint. One send at a time.
-- Privacy: `system` is attached only when `includeSystemInfo` is true and holds only `SystemInfo` (no home directory, user name or host name). Nothing from scans, devices, connections or keys is ever attached.
-- Renderer: `renderer/js/views/support.js` (tab "Support", last in the tab bar) with `renderer/styles/views/support.css`. Tip presets / custom amount / one-time or monthly, the live supporter count, a note from the maker; then the feedback form (Idea / Bug / Love segment, star rating, message with Ctrl+Enter, optional email, "Include app version and OS" switch that turns on by itself for bugs until the user touches it, with a preview of exactly what is attached). The mock (`mock-api.js`) sends nothing and opens nothing.
+- Feedback: validated in main (kind idea|bug|love; message 3..2000 chars; rating 1..5 or null). Opens `https://github.com/TylerZinn8080/bastion/issues/new` with title and body pre-filled in the user's browser. Bastion sends nothing itself; issues are public, so there is no email field. System info (`SystemInfo` only) is attached only when the user turns the switch on.
+- Renderer: `renderer/js/views/support.js`, nav label "Feedback".
 
 ### Icons (`icons:processes`, `icons:providers`)
 
@@ -123,16 +121,20 @@ ScanCheck = {
 
 ScanProgress = { index: number, total: number, id: ScanCheckId, title: string, status?: ScanCheck['status'] }
 
-ScanReport = { startedAt: string, finishedAt: string, score: number /* 0-100 */,
-               checks: ScanCheck[], upnpMappings: { protocol, externalPort, internalClient, internalPort, description }[],
+ScanReport = { startedAt: string, finishedAt: string,
+               score: number | null,        // 0-100 over MEASURED checks only; null = withheld (see scoreNote)
+               scoreNote: string | null,    // plain-language reason when score is null, or caveat when coverage is partial
+               coverage: { measured: number, unknown: number, total: number, measuredWeightPct: number /* 0-100 */ },
+               checks: ScanCheck[], upnpMappings: { protocol, externalPort, internalClient, internalPort, description, enabled: boolean }[],
                openPorts: { port: number, service: string }[], errors: string[] }
 
 WifiInfo = { supported: boolean, ssid: string | null, bssid: string | null, band: '2.4' | '5' | '6' | null,
              channel: number | null, widthMHz: number | null, rssi: number | null, signalPct: number | null,
              rxMbps: number | null, txMbps: number | null, security: string | null, nomap: boolean | null,
+             rssiSource: 'measured' | 'estimated' | null,
              errors: string[] }
 
-WifiSurvey = { supported: boolean, networks: { ssid: string, bssid: string | null, channel: number, band: string, signalPct: number | null, rssi: number | null }[],
+WifiSurvey = { supported: boolean, networks: { ssid: string, bssid: string | null, channel: number, band: string, signalPct: number | null, rssi: number | null, rssiSource: 'measured' | 'estimated' | null }[],
                congestion: { channel: number, band: string, count: number }[],
                current: { channel: number | null, band: string | null },
                recommendation: { channel: number, band: string, reason: string, neighboursNow: number, neighboursThere: number } | null,
@@ -142,7 +144,8 @@ DnsStatus = { servers: string[], gatewayIsResolver: boolean, encrypted: boolean 
               provider: string | null /* 'Cloudflare' | 'Google' | 'Quad9' | 'ISP / router' | ... */, errors: string[] }
 
 SpeedProgress = { phase: 'ping' | 'download' | 'upload' | 'done', mbps?: number, pingMs?: number, progress: number /* 0-1 */ }
-SpeedResult = { pingMs: number, jitterMs: number, downMbps: number, upMbps: number, server: string, at: string, errors: string[] }
+SpeedResult = { pingMs: number | null, jitterMs: number | null, downMbps: number | null, upMbps: number | null, // null = not measured (failed or cancelled phase), never 0
+                server: string, at: string, errors: string[], notes: string[] /* caveats on a valid result */, cancelled?: boolean }
 
 Provider = { id: 'claude' | 'openai' | 'grok' | 'claude-cli' | 'codex-cli', name: string, kind: 'api' | 'cli',
              hasKey: boolean,          // 'api': key saved. 'cli': installed and not known to be signed out (usable)
@@ -154,9 +157,7 @@ Provider = { id: 'claude' | 'openai' | 'grok' | 'claude-cli' | 'codex-cli', name
                installCommand: string, loginCommand: string, error: string | null, note: string | null } }
 AgentAnswer = { ok: boolean, provider: string, model: string, text: string, error?: string }
 
-TipsProfile = { name: string, tagline: string, currency: string /* 'usd' */, presets: number[], min: number, max: number, supporterCount: number }
-TipRequest = { amount: number, monthly: boolean, name?: string, message?: string }
-FeedbackPayload = { kind: 'idea' | 'bug' | 'love', message: string, rating: number | null /* 1-5 */, email?: string, includeSystemInfo: boolean }
+FeedbackPayload = { kind: 'idea' | 'bug' | 'love', message: string, rating: number | null /* 1-5 */, includeSystemInfo: boolean }
 SystemInfo = { platform: 'win32' | 'darwin' | 'linux', arch: string, osVersion: string, appVersion: string }
 ```
 
@@ -182,3 +183,21 @@ SystemInfo = { platform: 'win32' | 'darwin' | 'linux', arch: string, osVersion: 
   - `<div class="gk-segment" role="tablist">` of `<button role="tab">` -> segmented control with sliding glass thumb
   CSS lives in `renderer/styles/glow-kit.css`. Must respect prefers-reduced-motion.
 - `renderer/js/app.js` is the entry; it imports the above plus `api.js` (returns `window.bastion` or the mock).
+
+## Honesty rules (binding, added on the fix/honest-data-and-redaction branch)
+
+1. **Never turn a failure or silence into a value.** A crash, timeout, missing reply, unreadable registry key or cancelled phase is `null` / `status: 'unknown'` with an `errors[]` or `evidence` sentence saying why. Never `0`, never `'ok'`, never "No risks".
+2. **Score.** `penalty = Σ weight(c)` for `risk` + `Σ weight(c)/2` for `warn`; `measuredWeight = Σ weight(c)` over checks whose status is `ok | warn | risk`; `totalWeight` over all checks. `score = round(100 × (1 − penalty / measuredWeight))`. If `measuredWeight / totalWeight < 0.5` (or `measuredWeight === 0`, or the scan crashed) then `score = null` and `scoreNote` explains which checks could not be measured. When some checks are unknown but the score is shown, `scoreNote` says the score covers only the measured part. UI shows `—` and the note when `score === null`.
+3. **UPnP.** `ok` ("router answers SSDP but offers no port-opening service") only if the gateway itself answered SSDP and advertised no IGD. No SSDP reply at all, or a socket/bind error → `unknown`. Mappings with `enabled: false` are listed but never counted as open.
+4. **Signal.** `rssi` is a measured dBm only. Windows netsh gives a percentage: then `rssi` is an estimate and `rssiSource: 'estimated'`; the UI must show the percentage (or "≈ −xx dBm, estimated") — never a bare dBm.
+5. **DNS.** A private-IP resolver is "your router or a local resolver at <ip>", never "your provider". Unlisted public resolvers are "an unlisted resolver at <ip>", never "probably". `encrypted` is `null` when it could not be read (Windows registry read failure; macOS has no reliable OS-level signal), and `null` never feeds a `risk`.
+6. **No mock data in shipped builds.** `renderer/js/mock-api.js`, `renderer/kit.html` and `renderer/hero-demo.html` are excluded from `build.files`. A packaged app (`file:` URL) with no `window.bastion` shows an error screen, never sample data. The mock still loads for `npm run preview` (http://localhost) and stays labelled "Sample data".
+7. **No decorative controls.** A control that changes nothing is removed. Status words describe what is true ("Watching", not "Shield active").
+
+## AI payload rules (binding)
+
+Everything that leaves the computer for an AI provider or CLI goes through `agents/prompt.js` — including the user's typed or spoken question and watch-mode change summaries. It removes: MACs in every notation (`aa:bb:..`, `aa-bb-..`, `aabb.ccdd.eeff`, bare 12-hex), IPv6 interface identifiers (every IPv6 address is cut to its first 48 bits), device names/hostnames, SSIDs and BSSIDs (matched case-insensitively after Unicode NFC normalisation, any length), and the public IP in any spelling (leading zeros, IPv4-mapped IPv6) reduced to the first two IPv4 octets or the IPv6 /48. Free text from routers/devices (UPnP descriptions, banners) is scrubbed with the same pass. The CLI child process gets a minimal environment, not the full `process.env`.
+
+## IPC list envelope
+
+Engine functions may return arrays that carry extra fields (`errors`, `sweepNote`): empty plus `errors` means "unknown", not "none". `contextBridge` copies arrays by index only, so `electron/main.js` `handle()` wraps such arrays (top level, or one level inside an object result) as `{ __bastionList: true, items, ...extras }` (JSON-safe extras only), and `renderer/js/ipc-envelope.js` (used by `renderer/js/api.js`) restores the array with the same fields before any view sees it. Views and the engine keep the array-with-fields shape.

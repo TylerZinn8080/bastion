@@ -50,11 +50,21 @@ function rgba(c, a) {
 }
 
 const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+const EMPTY = '—';
+const NOT_MEASURED = 'Not measured';
+
+// A speed or ping figure only counts when it is a positive number. null means "not measured";
+// a 0 can only come from an older build that reported failures as 0, so it is not measured either.
+const measured = (v) => (num(v) != null && v > 0 ? v : null);
 
 function fmtMbps(v) {
-  const n = num(v);
-  if (n == null) return '–';
+  const n = measured(v);
+  if (n == null) return EMPTY;
   return n >= 100 ? n.toFixed(0) : n.toFixed(1);
+}
+
+function fmtJitterMs(v) {
+  return v < 10 ? v.toFixed(1) : String(Math.round(v));
 }
 
 function fmtClock(iso) {
@@ -69,7 +79,6 @@ function fmtWhen(iso) {
   return d.toLocaleString('en-GB', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 }
 
-// A result counts when anything was measured; the shell sets unmeasured directions to null.
 // Runs render() and puts keyboard focus back on the matching rebuilt button (by data-* attribute).
 function keepFocus(root, attrs, render) {
   const a = document.activeElement;
@@ -89,14 +98,42 @@ function keepFocus(root, attrs, render) {
   if (t) t.focus();
 }
 
+// A result counts when anything was measured. A result with every number null is a failed test.
 function isResult(r) {
-  return !!(r && [r.downMbps, r.upMbps, r.pingMs].some((v) => num(v) != null && v > 0));
+  return !!(r && [r.downMbps, r.upMbps, r.pingMs].some((v) => measured(v) != null));
+}
+
+// History entry for a result: unmeasured values are stored as null, never 0.
+function historyEntry(r, at) {
+  return { at, down: measured(r.downMbps), up: measured(r.upMbps), ping: measured(r.pingMs), jitter: num(r.jitterMs) };
+}
+
+// Older builds saved failed directions as 0. Those entries stay, but a 0 is read as "not measured".
+// Jitter only exists alongside a measured ping, so a legacy jitter 0 next to a failed ping is null too.
+function readEntry(x) {
+  const ping = measured(x.ping);
+  return { at: x.at, down: measured(x.down), up: measured(x.up), ping, jitter: ping == null ? null : num(x.jitter) };
+}
+
+// True when the engine says the test was cancelled. Older engines only said so in errors[].
+function wasCancelled(r) {
+  if (!r) return false;
+  if (typeof r.cancelled === 'boolean') return r.cancelled;
+  return Array.isArray(r.errors) && r.errors.some((e) => typeof e === 'string' && /^Speed test cancelled/.test(e));
+}
+
+// Markup for an empty value: the dash is hidden from screen readers, which hear "Not measured".
+function emptyHtml(done) {
+  return '<span aria-hidden="true">' + EMPTY + '</span>' + (done ? '<span class="sr-only">' + NOT_MEASURED + '</span>' : '');
 }
 
 function loadHistory() {
   try {
     const arr = JSON.parse(localStorage.getItem(HISTORY_KEY) || '[]');
-    return Array.isArray(arr) ? arr.filter((x) => x && (num(x.down) != null || num(x.up) != null || num(x.ping) != null)).slice(-HISTORY_MAX) : [];
+    return Array.isArray(arr)
+      ? arr.filter((x) => x && typeof x === 'object').map(readEntry)
+        .filter((x) => x.down != null || x.up != null || x.ping != null).slice(-HISTORY_MAX)
+      : [];
   } catch {
     return [];
   }
@@ -118,6 +155,18 @@ function normBand(b, channel) {
   const ch = num(channel);
   if (ch != null) return ch <= 14 ? '2.4' : '5';
   return null;
+}
+
+// Signal for display. Only a measured RSSI is shown as dBm; a Windows estimate (derived from the
+// signal percentage) is shown as the percentage, with the dBm figure marked as an estimate.
+function signalText(wifi) {
+  const pct = num(wifi.signalPct);
+  const rssi = num(wifi.rssi);
+  if (rssi != null && wifi.rssiSource === 'measured') return { text: Math.round(rssi) + ' dBm', rssi };
+  const parts = [];
+  if (pct != null) parts.push(Math.round(pct) + '% signal');
+  if (rssi != null) parts.push('≈ ' + String(Math.round(rssi)).replace('-', '\u2212') + ' dBm (estimated)');
+  return { text: parts.length ? parts.join(' · ') : null, rssi: null };
 }
 
 function signalWord(rssi, pct) {
@@ -211,7 +260,7 @@ export function mount(el, ctx) {
               </svg>
               <div class="sp-read">
                 <span class="sp-phase" data-phase>Ready</span>
-                <span class="sp-read-num" data-gnum>–</span>
+                <span class="sp-read-num" data-gnum>—</span><span class="sr-only" data-gsr></span>
                 <span class="sp-read-unit" data-gunit>Mbps</span>
               </div>
             </div>
@@ -224,10 +273,10 @@ export function mount(el, ctx) {
           </div>
 
           <div class="sp-numerals">
-            <div class="nv-glass nv-stat sp-tile"><span class="nv-stat-k"><svg class="sp-ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--sky)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v14M6 12l6 6 6-6"/></svg>Download</span><span class="sp-tile-v"><span class="nv-stat-v" data-n="down">–</span><span class="nv-stat-u">Mbps</span></span><span class="sp-spark" data-spark="down" aria-hidden="true"></span></div>
-            <div class="nv-glass nv-stat sp-tile"><span class="nv-stat-k"><svg class="sp-ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--lavender)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20V6M6 12l6-6 6 6"/></svg>Upload</span><span class="sp-tile-v"><span class="nv-stat-v" data-n="up">–</span><span class="nv-stat-u">Mbps</span></span><span class="sp-spark" data-spark="up" aria-hidden="true"></span></div>
-            <div class="nv-glass nv-stat sp-tile"><span class="nv-stat-k"><svg class="sp-ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--mint)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/></svg>Ping</span><span class="sp-tile-v"><span class="nv-stat-v" data-n="ping">–</span><span class="nv-stat-u">ms</span></span><span class="sp-spark" data-spark="ping" aria-hidden="true"></span></div>
-            <div class="nv-glass nv-stat sp-tile"><span class="nv-stat-k"><svg class="sp-ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--amber)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12h3l3-6 4 12 3-6h5"/></svg>Jitter</span><span class="sp-tile-v"><span class="nv-stat-v" data-n="jitter">–</span><span class="nv-stat-u">ms</span></span><span class="sp-spark" data-spark="jitter" aria-hidden="true"></span></div>
+            <div class="nv-glass nv-stat sp-tile"><span class="nv-stat-k"><svg class="sp-ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--sky)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v14M6 12l6 6 6-6"/></svg>Download</span><span class="sp-tile-v"><span class="nv-stat-v" data-n="down">—</span><span class="nv-stat-u">Mbps</span></span><span class="sp-spark" data-spark="down" aria-hidden="true"></span></div>
+            <div class="nv-glass nv-stat sp-tile"><span class="nv-stat-k"><svg class="sp-ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--lavender)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20V6M6 12l6-6 6 6"/></svg>Upload</span><span class="sp-tile-v"><span class="nv-stat-v" data-n="up">—</span><span class="nv-stat-u">Mbps</span></span><span class="sp-spark" data-spark="up" aria-hidden="true"></span></div>
+            <div class="nv-glass nv-stat sp-tile"><span class="nv-stat-k"><svg class="sp-ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--mint)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/></svg>Ping</span><span class="sp-tile-v"><span class="nv-stat-v" data-n="ping">—</span><span class="nv-stat-u">ms</span></span><span class="sp-spark" data-spark="ping" aria-hidden="true"></span></div>
+            <div class="nv-glass nv-stat sp-tile"><span class="nv-stat-k"><svg class="sp-ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--amber)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12h3l3-6 4 12 3-6h5"/></svg>Jitter</span><span class="sp-tile-v"><span class="nv-stat-v" data-n="jitter">—</span><span class="nv-stat-u">ms</span></span><span class="sp-spark" data-spark="jitter" aria-hidden="true"></span></div>
           </div>
         </div>
 
@@ -333,18 +382,25 @@ export function mount(el, ctx) {
     gWrap.dataset.running = String(running);
 
     const p = sp.prog;
-    let big = '–';
+    let big = '—';
     let unit = 'Mbps';
     if (running && p && p.phase === 'ping') {
-      big = num(p.pingMs) != null ? String(Math.round(p.pingMs)) : '–';
+      big = num(p.pingMs) != null ? String(Math.round(p.pingMs)) : '—';
       unit = 'ms';
     } else if (running && p && num(p.mbps) != null) {
       big = fmtMbps(p.mbps);
-    } else if (latestResult()) {
+    } else if (!running && latestResult()) {
+      // A running test with no full window yet shows the dash, never the previous test's speed.
       big = fmtMbps(latestResult().downMbps);
     }
     if (gNum.textContent !== big) gNum.textContent = big;
-    gNum.toggleAttribute('data-empty', big === '–');
+    gNum.toggleAttribute('data-empty', big === EMPTY);
+    // After a finished or failed test, an empty gauge reads "Not measured" to screen readers.
+    const gEmptyDone = big === EMPTY && !running && Boolean(sp.outcome || latestResult());
+    gNum.toggleAttribute('aria-hidden', gEmptyDone);
+    const gSr = gWrap.querySelector('[data-gsr]');
+    const srText = gEmptyDone ? 'Download ' + NOT_MEASURED.toLowerCase() : '';
+    if (gSr && gSr.textContent !== srText) gSr.textContent = srText;
     if (gUnit.textContent !== unit) gUnit.textContent = unit;
   }
 
@@ -397,10 +453,14 @@ export function mount(el, ctx) {
         phaseEl.textContent = 'Download';
         const wifi = store.get('wifi');
         const onWifi = wifi && wifi.supported && wifi.channel;
-        const dir = (v, word) => (num(v) != null ? fmtMbps(v) + ' ' + word : word + ' not measured');
-        resultEl.textContent = dir(r.downMbps, 'down') + ', ' + dir(r.upMbps, 'up') + ', ' + (num(r.pingMs) != null ? Math.round(r.pingMs) + ' ms ping' : 'ping unknown') +
+        const dir = (v, word) => (measured(v) != null ? fmtMbps(v) + ' ' + word : word + ' not measured');
+        const texts = (a) => (Array.isArray(a) ? a.filter((e) => typeof e === 'string' && e) : []);
+        const why = [...texts(r.errors), ...texts(r.notes)];
+        const jit = num(r.jitterMs) != null ? fmtJitterMs(r.jitterMs) + ' ms jitter' : 'jitter not measured';
+        resultEl.textContent = dir(r.downMbps, 'down') + ', ' + dir(r.upMbps, 'up') + ', ' + (measured(r.pingMs) != null ? Math.round(r.pingMs) + ' ms ping' : 'ping not measured') + ', ' + jit +
           (r.server ? ' via ' + r.server : '') + ' at ' + fmtWhen(r.at) + '.' +
-          (onWifi ? ' Measured over Wi-Fi channel ' + wifi.channel + '.' : '');
+          (onWifi ? ' Measured over Wi-Fi channel ' + wifi.channel + '.' : '') +
+          (why.length ? ' ' + why.join(' ') : '');
       } else {
         phaseEl.textContent = 'Ready';
         resultEl.textContent = 'A test downloads and then uploads test data through Cloudflare. Pause big downloads on your network for an honest number.';
@@ -414,31 +474,42 @@ export function mount(el, ctx) {
       : '';
     gauge.redraw();
 
-    const n = (k, v) => { const e = $('[data-n="' + k + '"]'); e.textContent = v; e.toggleAttribute('data-empty', v === '–'); };
+    // An empty tile after a test says why: that value was not measured.
+    const n = (k, v, done) => {
+      const e = $('[data-n="' + k + '"]');
+      const empty = v === EMPTY;
+      if (empty) e.innerHTML = emptyHtml(done);
+      else e.textContent = v;
+      e.toggleAttribute('data-empty', empty);
+      if (empty && done) e.title = NOT_MEASURED;
+      else e.removeAttribute('title');
+    };
+    const fmtMs = (v) => (measured(v) != null ? String(Math.round(v)) : EMPTY);
+    const fmtJitter = (v) => (num(v) != null ? fmtJitterMs(v) : EMPTY);
     if (running) {
-      if (p && p.phase === 'ping' && num(p.pingMs) != null) sp.live.ping = p.pingMs;
+      if (p && p.phase === 'ping' && measured(p.pingMs) != null) sp.live.ping = p.pingMs;
       if (p && p.phase === 'download' && num(p.mbps) != null) sp.live.down = p.mbps;
       if (p && p.phase === 'upload' && num(p.mbps) != null) sp.live.up = p.mbps;
-      if (p && sp.live.down == null && num(p.downMbps) != null) sp.live.down = p.downMbps;
-      if (p && sp.live.up == null && num(p.upMbps) != null) sp.live.up = p.upMbps;
-      n('down', sp.live.down != null ? fmtMbps(sp.live.down) : '–');
-      n('up', sp.live.up != null ? fmtMbps(sp.live.up) : '–');
-      n('ping', sp.live.ping != null ? String(Math.round(sp.live.ping)) : '–');
-      n('jitter', '–');
+      if (p && sp.live.down == null && measured(p.downMbps) != null) sp.live.down = p.downMbps;
+      if (p && sp.live.up == null && measured(p.upMbps) != null) sp.live.up = p.upMbps;
+      n('down', fmtMbps(sp.live.down));
+      n('up', fmtMbps(sp.live.up));
+      n('ping', fmtMs(sp.live.ping));
+      n('jitter', EMPTY);
     } else if (r) {
-      n('down', fmtMbps(r.downMbps));
-      n('up', fmtMbps(r.upMbps));
-      n('ping', num(r.pingMs) != null ? String(Math.round(r.pingMs)) : '–');
-      n('jitter', num(r.jitterMs) != null ? (r.jitterMs < 10 ? r.jitterMs.toFixed(1) : String(Math.round(r.jitterMs))) : '–');
+      n('down', fmtMbps(r.downMbps), true);
+      n('up', fmtMbps(r.upMbps), true);
+      n('ping', fmtMs(r.pingMs), true);
+      n('jitter', fmtJitter(r.jitterMs), true);
     } else if (history.length) {
       // No result this session yet: the tiles show the last saved test (the one their trend ends on).
       const h = history[history.length - 1];
-      n('down', fmtMbps(h.down));
-      n('up', fmtMbps(h.up));
-      n('ping', num(h.ping) != null ? String(Math.round(h.ping)) : '–');
-      n('jitter', num(h.jitter) != null ? (h.jitter < 10 ? h.jitter.toFixed(1) : String(Math.round(h.jitter))) : '–');
+      n('down', fmtMbps(h.down), true);
+      n('up', fmtMbps(h.up), true);
+      n('ping', fmtMs(h.ping), true);
+      n('jitter', fmtJitter(h.jitter), true);
     } else {
-      ['down', 'up', 'ping', 'jitter'].forEach((k) => n(k, '–'));
+      ['down', 'up', 'ping', 'jitter'].forEach((k) => n(k, EMPTY));
     }
   }
 
@@ -457,7 +528,9 @@ export function mount(el, ctx) {
       if (!alive) return;
       const errs = r && Array.isArray(r.errors) ? r.errors.filter(Boolean) : [];
       const msg = (r && r.error) || errs.join('; ');
-      const cancelled = sp.cancelling || errs.some((e) => /cancel|abort/i.test(e));
+      // Only the engine's own flag (or its "Speed test cancelled" sentence) means cancelled: a test
+      // that finished while Cancel was being pressed is still a real result.
+      const cancelled = wasCancelled(r);
       if (cancelled) {
         sp.outcome = { kind: 'cancelled', text: 'Test cancelled. Nothing was recorded.' };
       } else if (isResult(r)) {
@@ -478,7 +551,7 @@ export function mount(el, ctx) {
       // The view may have been left while the test ran: nothing to render into then.
       if (alive) {
         const lr = latestResult();
-        setTarget(lr && !sp.outcome ? lr.downMbps || 0 : 0);
+        setTarget(lr && !sp.outcome ? measured(lr.downMbps) ?? 0 : 0);
         renderRun();
         renderHistory();
       }
@@ -506,8 +579,7 @@ export function mount(el, ctx) {
     if (!isResult(r)) return;
     const at = r.at || new Date().toISOString();
     if (history.some((x) => x.at === at)) return;
-    history.push({ at, down: num(r.downMbps), up: num(r.upMbps), ping: num(r.pingMs), jitter: num(r.jitterMs) });
-    history = history.slice(-HISTORY_MAX);
+    history = [...history, historyEntry(r, at)].slice(-HISTORY_MAX);
     saveHistory(history);
     renderHistory();
   }
@@ -792,10 +864,8 @@ export function mount(el, ctx) {
       return;
     }
     const band = normBand(wifi.band, wifi.channel);
-    const sw = signalWord(wifi.rssi, wifi.signalPct);
-    const sigParts = [];
-    if (num(wifi.signalPct) != null) sigParts.push(Math.round(wifi.signalPct) + '%');
-    if (num(wifi.rssi) != null) sigParts.push(Math.round(wifi.rssi) + ' dBm');
+    const sig = signalText(wifi);
+    const sw = signalWord(sig.rssi, wifi.signalPct);
     const sec = wifi.security || null;
     const weakSec = sec && /wep|open|none|tkip/i.test(sec);
     const strongSec = sec && /wpa3/i.test(sec);
@@ -814,7 +884,7 @@ export function mount(el, ctx) {
         ${kv('Band', band ? band + ' GHz' : null)}
         ${kv('Channel', wifi.channel)}
         ${kv('Width', num(wifi.widthMHz) != null ? wifi.widthMHz + ' MHz' : null)}
-        ${kv('Signal', sigParts.join(' · ') || null)}
+        ${kv('Signal', sig.text)}
         ${kv('Link rate', rates.length ? rates.join('  ') + ' Mbps' : null)}
         ${kv('Security', sec, weakSec ? 'sp-warn' : strongSec ? 'sp-good' : '')}
         ${kv('Hidden from location maps', wifi.nomap == null ? null : wifi.nomap ? 'Yes (_nomap)' : 'No')}
@@ -1122,7 +1192,7 @@ export function mount(el, ctx) {
   subs.push(store.on('speed', (r) => {
     if (isResult(r)) {
       record(r);
-      if (!isRunning()) { sp.outcome = null; setTarget(r.downMbps || 0); }
+      if (!isRunning()) { sp.outcome = null; setTarget(measured(r.downMbps) ?? 0); }
     }
     renderRun();
   }));
@@ -1147,7 +1217,7 @@ export function mount(el, ctx) {
   const initial = latestResult();
   if (initial) {
     record(initial);
-    sp.needle = sp.target = num(initial.downMbps) ?? 0;
+    sp.needle = sp.target = measured(initial.downMbps) ?? 0;
   }
 
   renderRun();

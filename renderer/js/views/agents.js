@@ -179,7 +179,15 @@ function capture(store) {
   const out = { at: Date.now(), devices: new Map(), checks: new Map(), wifi: null, publicIp: null, dns: null, down: null };
   const devs = store.get('devices');
   if (Array.isArray(devs)) {
-    for (const d of devs) out.devices.set(d.mac || d.ip, d.hostname || d.vendor || d.ip || 'unknown device');
+    for (const d of devs) {
+      if (!d) continue;
+      out.devices.set(d.mac || d.ip, {
+        name: d.hostname || d.vendor || d.ip || 'unknown device',
+        vendor: d.vendor || null,
+        randomizedMac: d.randomizedMac === true,
+        ip: d.ip || null,
+      });
+    }
   } else {
     out.devices = null;
   }
@@ -194,29 +202,60 @@ function capture(store) {
   return out;
 }
 
-// Returns [{ level: 'risk'|'warn'|'info', text }]
+// What a device change says to the agent: maker, whether the MAC is a private
+// (randomized) one, and its local IPv4 so the model can find it in the
+// snapshot. Never the device name or MAC (docs/CONTRACT.md AI payload rules).
+function deviceForAi(d) {
+  const parts = ['maker: ' + (d.vendor || 'unknown')];
+  if (d.randomizedMac) parts.push('private Wi-Fi address');
+  if (d.ip && /^\d{1,3}(\.\d{1,3}){3}$/.test(d.ip)) parts.push('at ' + d.ip);
+  return '(' + parts.join(', ') + ')';
+}
+
+const yesNo = (v) => (v === true ? 'yes' : v === false ? 'no' : 'unknown');
+
+// Returns [{ level: 'risk'|'warn'|'info', text, ai }]. `text` is the local log
+// line (shown only on this computer); `ai` is the wording sent to the agent,
+// built from structured facts instead of raw names, MACs, SSIDs or IPs.
 function diff(a, b) {
   const items = [];
   if (a.devices && b.devices) {
-    for (const [k, name] of b.devices) if (!a.devices.has(k)) items.push({ level: 'warn', text: 'New device: ' + name + ' (' + k + ')' });
-    for (const [k, name] of a.devices) if (!b.devices.has(k)) items.push({ level: 'info', text: 'Device no longer seen: ' + name + ' (' + k + ')' });
+    for (const [k, d] of b.devices) {
+      if (!a.devices.has(k)) items.push({ level: 'warn', text: 'New device: ' + d.name + ' (' + k + ')', ai: 'A new device joined the network ' + deviceForAi(d) + '.' });
+    }
+    for (const [k, d] of a.devices) {
+      if (!b.devices.has(k)) items.push({ level: 'info', text: 'Device no longer seen: ' + d.name + ' (' + k + ')', ai: 'A device is no longer seen ' + deviceForAi(d) + '.' });
+    }
   }
   for (const [id, c] of b.checks) {
     const before = a.checks.get(id);
     if (before && before.status !== c.status) {
-      items.push({ level: c.status === 'risk' ? 'risk' : c.status === 'warn' ? 'warn' : 'info', text: 'Check "' + (c.title || id) + '" changed from ' + before.status + ' to ' + c.status });
+      const text = 'Check "' + (c.title || id) + '" changed from ' + before.status + ' to ' + c.status;
+      items.push({ level: c.status === 'risk' ? 'risk' : c.status === 'warn' ? 'warn' : 'info', text, ai: text + '.' });
     }
   }
   if (a.wifi && b.wifi) {
-    if (a.wifi.ssid !== b.wifi.ssid) items.push({ level: 'warn', text: 'Wi-Fi network changed from ' + (a.wifi.ssid || 'unknown') + ' to ' + (b.wifi.ssid || 'unknown') });
-    else if (a.wifi.channel !== b.wifi.channel) items.push({ level: 'info', text: 'Wi-Fi channel changed from ' + a.wifi.channel + ' to ' + b.wifi.channel });
+    if (a.wifi.ssid !== b.wifi.ssid) {
+      const ai = !b.wifi.ssid ? 'This computer is no longer connected to Wi-Fi.' : !a.wifi.ssid ? 'This computer connected to a Wi-Fi network.' : 'This computer switched to a different Wi-Fi network.';
+      items.push({ level: 'warn', text: 'Wi-Fi network changed from ' + (a.wifi.ssid || 'unknown') + ' to ' + (b.wifi.ssid || 'unknown'), ai });
+    } else if (a.wifi.channel !== b.wifi.channel) {
+      const text = 'Wi-Fi channel changed from ' + a.wifi.channel + ' to ' + b.wifi.channel;
+      items.push({ level: 'info', text, ai: text + '.' });
+    }
     if (typeof a.wifi.signalPct === 'number' && typeof b.wifi.signalPct === 'number' && Math.abs(a.wifi.signalPct - b.wifi.signalPct) >= 20) {
-      items.push({ level: 'info', text: 'Wi-Fi signal moved from ' + a.wifi.signalPct + '% to ' + b.wifi.signalPct + '%' });
+      const text = 'Wi-Fi signal moved from ' + a.wifi.signalPct + '% to ' + b.wifi.signalPct + '%';
+      items.push({ level: 'info', text, ai: text + '.' });
     }
   }
-  if (a.publicIp && b.publicIp && a.publicIp !== b.publicIp) items.push({ level: 'info', text: 'Public IP changed from ' + a.publicIp + ' to ' + b.publicIp });
+  if (a.publicIp && b.publicIp && a.publicIp !== b.publicIp) {
+    items.push({ level: 'info', text: 'Public IP changed from ' + a.publicIp + ' to ' + b.publicIp, ai: 'The public IP address changed.' });
+  }
   if (a.dns && b.dns && (a.dns.servers !== b.dns.servers || a.dns.encrypted !== b.dns.encrypted)) {
-    items.push({ level: 'warn', text: 'DNS changed from ' + (a.dns.servers || 'unknown') + ' to ' + (b.dns.servers || 'unknown') + (b.dns.encrypted === false ? ' (not encrypted)' : '') });
+    items.push({
+      level: 'warn',
+      text: 'DNS changed from ' + (a.dns.servers || 'unknown') + ' to ' + (b.dns.servers || 'unknown') + (b.dns.encrypted === false ? ' (not encrypted)' : ''),
+      ai: 'The DNS settings changed (provider now: ' + (b.dns.provider || 'unknown') + ', encrypted before: ' + yesNo(a.dns.encrypted) + ', now: ' + yesNo(b.dns.encrypted) + '). The snapshot lists the current servers.',
+    });
   }
   return items;
 }
@@ -277,7 +316,7 @@ async function watchTick() {
       return;
     }
     const q = 'Watch mode check. Bastion refreshed my network and found these changes since ' + since + ':\n' +
-      items.map((i) => '- ' + i.text).join('\n') +
+      items.map((i) => '- ' + i.ai).join('\n') +
       '\nUsing the attached snapshot, tell me in at most four short sentences what changed and whether any of it needs my attention. ' +
       'You cannot take actions; only suggest what I could do. If none of it matters, say so in one sentence.';
     if ((await ask(ctx, providerId, q, { watch: true, silentQuestion: true })) === 'busy') {

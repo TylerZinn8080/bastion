@@ -98,6 +98,7 @@
 .nv-status[data-tone="warn"] { --c: var(--amber); }
 .nv-status[data-tone="scan"] { --c: var(--lavender); }
 .nv-status[data-tone="paused"] { --c: var(--muted); }
+.nv-status[data-tone="unknown"] { --c: var(--lavender); }
 .nv-status__dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; box-shadow: 0 0 12px currentColor; animation: nv-blink 1.8s ease-in-out infinite; }
 
 /* timer */
@@ -261,6 +262,7 @@
 .nv-pill[data-tone="ok"] { --c: var(--mint); }
 .nv-pill[data-tone="warn"] { --c: var(--amber); }
 .nv-pill[data-tone="risk"] { --c: var(--coral); }
+.nv-pill[data-tone="unknown"] { --c: var(--lavender); }
 .nv-pill--btn { transition: background .2s, border-color .2s; }
 .nv-pill--btn:hover { background: color-mix(in srgb, var(--c) 20%, transparent); border-color: var(--c); }
 

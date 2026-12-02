@@ -17,7 +17,6 @@ const GROUP_PREVIEW = 8;
 const ICONS = {
   gateway: '<rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 13V9M17 13V9"/><path d="M8.5 6.5a5 5 0 0 1 7 0M6.3 4.3a8 8 0 0 1 11.4 0"/><circle cx="7" cy="16.5" r=".6"/><circle cx="10" cy="16.5" r=".6"/>',
   me: '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M2 20h20"/>',
-  phone: '<rect x="7" y="2" width="10" height="20" rx="2.5"/><path d="M11 18h2"/>',
   device: '<rect x="3" y="5" width="18" height="12" rx="2"/><path d="M8 21h8"/>',
 };
 // Friendly names for well-known programs (process name without .exe, lower case).
@@ -215,7 +214,8 @@ export function mount(el, ctx) {
   // Store convention: undefined = not loaded yet, null = load failed. devErr/connErr keep this view's own error text.
   function devicesValue() {
     const v = store.get('devices');
-    if (Array.isArray(v)) return { list: v };
+    // sweepNote (engine/devices.js): set when only part of the subnet was swept.
+    if (Array.isArray(v)) return { list: v, sweepNote: typeof v.sweepNote === 'string' && v.sweepNote.trim() ? v.sweepNote.trim() : null };
     if (v === undefined || (v === null && busy)) return { loading: true };
     if (v === null) return { error: devErr || 'Bastion could not read the devices on this network. Press Refresh to try again.' };
     return { error: (v && (v.error || (Array.isArray(v.errors) && v.errors.join('; ')))) || 'Unexpected answer from the scanner.' };
@@ -278,8 +278,9 @@ export function mount(el, ctx) {
     const dv = devicesValue();
     if (dv.loading) { box.innerHTML = '<p class="empty-state">Reading the neighbour table.</p>'; return; }
     if (dv.error) { box.innerHTML = `<p class="empty-state">Could not list devices: ${esc(dv.error)}</p>`; return; }
+    const sweep = dv.sweepNote ? `<p class="dv-fine dv-sweep" role="note">${esc(dv.sweepNote)}</p>` : '';
     if (!dv.list.length) {
-      box.innerHTML = '<p class="empty-state">No other devices have been seen yet. Open a web page or wait a minute so devices talk on the network, then press Refresh.</p>';
+      box.innerHTML = sweep + '<p class="empty-state">No other devices have been seen yet. Open a web page or wait a minute so devices talk on the network, then press Refresh.</p>';
       return;
     }
     let list = dv.list.slice();
@@ -292,7 +293,7 @@ export function mount(el, ctx) {
       box.innerHTML = '<p class="empty-state">No devices match this filter.</p>';
       return;
     }
-    box.innerHTML = `
+    box.innerHTML = `${sweep}
       <div class="dv-table" role="table" aria-label="Devices">
         <div class="dv-tr dv-th" role="row">
           <span role="columnheader">Device</span><span role="columnheader">IP</span><span role="columnheader">Vendor</span><span role="columnheader">MAC</span>
@@ -300,13 +301,13 @@ export function mount(el, ctx) {
         ${list.map((d) => `
           <div class="dv-tr${d.isGateway ? ' is-gw' : ''}${d.isThisComputer ? ' is-me' : ''}" role="row">
             <span class="dv-name" role="cell">
-              <span class="dv-ic" aria-hidden="true">${icon(d.isGateway ? 'gateway' : d.isThisComputer ? 'me' : d.randomizedMac ? 'phone' : 'device')}</span>
+              <span class="dv-ic" aria-hidden="true">${icon(d.isGateway ? 'gateway' : d.isThisComputer ? 'me' : 'device')}</span>
               <span class="dv-name-t">
                 <b>${esc(deviceName(d))}</b>
                 <span class="dv-badges">
                   ${d.isGateway ? '<span class="pill pill--sky">Gateway</span>' : ''}
                   ${d.isThisComputer ? '<span class="pill pill--ok">This computer</span>' : ''}
-                  ${d.randomizedMac ? '<span class="pill pill--info" title="This device uses a private, randomized hardware address, so the maker cannot be identified.">Randomized MAC</span>' : ''}
+                  ${d.randomizedMac ? '<span class="pill pill--info" title="This device uses a private, randomized hardware address, so its maker and type cannot be identified.">Private address</span>' : ''}
                 </span>
               </span>
             </span>

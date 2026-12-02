@@ -65,7 +65,7 @@ async function winRoute(errors) {
         iface: r.alias || null,
         ifIndex: r.ifIndex,
         ip: r.ip,
-        prefix: r.prefix || 24,
+        prefix: r.prefix > 0 && r.prefix <= 32 ? r.prefix : null, // unknown stays null (filled from Node below if possible)
         mac: normalizeMac(r.mac),
         wifi: /802\.11/.test(r.media || ''),
         guid: r.guid || null,
@@ -90,7 +90,7 @@ async function winRoute(errors) {
     iface: n ? n.iface : null,
     ifIndex: null,
     ip: best.ip,
-    prefix: n ? n.prefix : 24,
+    prefix: n && n.prefix ? n.prefix : null,
     mac: n ? n.mac : null,
     wifi: n ? /wi-?fi|wlan|wireless|беспровод/i.test(n.iface) : null,
     guid: null,
@@ -128,14 +128,14 @@ async function macRoute(errors) {
     iface: n ? n.iface : iface,
     ifIndex: null,
     ip: n ? n.ip : null,
-    prefix: n ? n.prefix : 24,
+    prefix: n && n.prefix ? n.prefix : null,
     mac: n ? n.mac : null,
     wifi,
     guid: null,
   };
 }
 
-// { gateway, iface, ifIndex, ip, prefix, mac, wifi, guid, errors } - cached for 10 s.
+// { gateway, iface, ifIndex, ip, prefix, mac, wifi, guid, errors } - cached for 10 s. prefix is null when unknown.
 async function defaultRoute(force = false) {
   if (!force && routeCache && Date.now() - routeCache.at < ROUTE_TTL_MS) return routeCache.value;
   const errors = [];

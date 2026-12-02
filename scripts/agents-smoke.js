@@ -247,7 +247,7 @@ async function main() {
     console.log(`     minimized snapshot: ${json.length} chars`);
     assert.doesNotMatch(json, /[0-9a-f]{2}(:[0-9a-f]{2}){5}/i, 'no MAC addresses');
     assert.ok(!json.includes('203.0.113.77'), 'public IP masked');
-    assert.equal(min.overview.publicIp, '203.0.113.0/24');
+    assert.equal(min.overview.publicIp, '203.0.x.x');
     assert.ok(!json.includes('LEV-PERSONAL-PC'), 'own hostname removed');
     assert.ok(!json.includes('Annas'), 'personal hostname removed');
     assert.ok(!json.includes('Ivanov'), 'SSID / hostname with a name removed');

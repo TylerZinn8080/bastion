@@ -25,7 +25,7 @@ const speed = load('./speed');
 function emptyWifiInfo(errors) {
   return {
     supported: false, ssid: null, bssid: null, band: null, channel: null, widthMHz: null, rssi: null, signalPct: null,
-    rxMbps: null, txMbps: null, security: null, nomap: null, errors,
+    rxMbps: null, txMbps: null, security: null, nomap: null, rssiSource: null, errors,
   };
 }
 
@@ -45,6 +45,22 @@ function emptyList(errors) {
   return list;
 }
 
+// A crashed scan measured nothing: no score (never 0), and a note saying why.
+function failedScan(errors) {
+  const now = new Date().toISOString();
+  return {
+    startedAt: now,
+    finishedAt: now,
+    score: null,
+    scoreNote: `No score: the scan failed before it could finish${errors && errors[0] ? ` (${errors[0]})` : ''}.`,
+    coverage: { measured: 0, unknown: 0, total: 0, measuredWeightPct: 0 },
+    checks: [],
+    upnpMappings: [],
+    openPorts: [],
+    errors,
+  };
+}
+
 async function guard(fn, fallback) {
   try {
     return await fn();
@@ -54,17 +70,17 @@ async function guard(fn, fallback) {
 }
 
 module.exports = {
-  overview: () => system.overview(),
+  overview: () =>
+    guard(() => system.overview(), (errors) => ({
+      hostname: '', local: { ip: '', iface: '', mac: '', macRandomized: null },
+      gateway: { ip: null, mac: null, vendor: null }, publicIp: null, errors,
+    })),
   devices: () => guard(() => devicesMod.devices(), emptyList),
   connections: () => guard(() => connectionsMod.connections(), emptyList),
-  scan: (onProgress) =>
-    guard(() => scanMod.scan(onProgress), (errors) => {
-      const now = new Date().toISOString();
-      return { startedAt: now, finishedAt: now, score: 0, checks: [], upnpMappings: [], openPorts: [], errors };
-    }),
+  scan: (onProgress) => guard(() => scanMod.scan(onProgress), failedScan),
   wifiInfo: () => (wifi.mod ? guard(() => wifi.mod.wifiInfo(), emptyWifiInfo) : Promise.resolve(emptyWifiInfo([wifi.error]))),
   wifiSurvey: () => (wifi.mod ? guard(() => wifi.mod.wifiSurvey(), emptySurvey) : Promise.resolve(emptySurvey([wifi.error]))),
-  dnsStatus: () => dnsMod.dnsStatus(),
+  dnsStatus: () => guard(() => dnsMod.dnsStatus(), (errors) => ({ servers: [], gatewayIsResolver: false, encrypted: null, provider: null, errors })),
   speedTest: (onProgress) => (speed.mod ? guard(() => speed.mod.speedTest(onProgress), emptySpeed) : Promise.resolve(emptySpeed([speed.error]))),
   cancelSpeedTest: () => {
     try {
@@ -74,4 +90,5 @@ module.exports = {
     }
   },
   openFix: (target, shell) => fixes.openFix(target, shell),
+  _internal: { failedScan, emptyWifiInfo },
 };

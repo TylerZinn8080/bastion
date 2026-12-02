@@ -6,6 +6,7 @@ const { app, BrowserWindow, ipcMain, shell, nativeTheme } = require('electron');
 const engine = require('../engine');
 const agents = require('../agents');
 const icons = require('../engine/icons');
+const { isOwnPage, isTrustedSender, isAllowedExternalUrl, wrapIpcResult } = require('./guard');
 
 const isDev = process.argv.includes('--dev');
 let win = null;
@@ -53,12 +54,17 @@ function createWindow() {
     win.webContents.once('did-finish-load', () => takeSnapshots(snapshotDir));
   }
 
-  // Links never navigate the app window; https links open in the browser.
+  // Links never navigate the app window; allow-listed https links open in the browser (electron/guard.js).
   win.webContents.setWindowOpenHandler(({ url }) => {
-    if (url.startsWith('https://')) shell.openExternal(url);
+    if (isAllowedExternalUrl(url)) shell.openExternal(url).catch(() => {});
     return { action: 'deny' };
   });
   win.webContents.on('will-navigate', (e) => e.preventDefault());
+  // No frame (iframe included) may load anything but Bastion's own page, and no redirects.
+  win.webContents.on('will-frame-navigate', (e) => {
+    if (!isOwnPage(e && e.url)) e.preventDefault();
+  });
+  win.webContents.on('will-redirect', (e) => e.preventDefault());
 }
 
 async function takeSnapshots(dir) {
@@ -92,11 +98,17 @@ function send(channel, payload) {
   if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
 }
 
-// Wraps a handler so the renderer always gets data, never an unhandled rejection.
+// Wraps a handler so the renderer always gets data, never an unhandled rejection, and so only
+// Bastion's own page in the window's top frame can call it (electron/guard.js).
 function handle(channel, fn) {
-  ipcMain.handle(channel, async (_event, ...args) => {
+  ipcMain.handle(channel, async (event, ...args) => {
+    if (!isTrustedSender(event)) {
+      const error = "Blocked: not Bastion's own window.";
+      return { ok: false, error, errors: [error] };
+    }
     try {
-      return await fn(...args);
+      // Lists keep their errors / sweepNote across contextBridge (see wrapIpcResult in guard.js).
+      return wrapIpcResult(await fn(...args));
     } catch (err) {
       return { ok: false, error: String((err && err.message) || err), errors: [String((err && err.message) || err)] };
     }
@@ -118,8 +130,10 @@ function registerIpc() {
   handle('speed:cancel', () => engine.cancelSpeedTest());
 
   handle('fix:open', (target) => engine.openFix(target, shell));
-  handle('app:open-external', (url) => {
-    if (typeof url === 'string' && url.startsWith('https://')) shell.openExternal(url);
+  // Only allow-listed https destinations (GitHub repo, AI provider key pages, CLI docs).
+  handle('app:open-external', async (url) => {
+    if (!isAllowedExternalUrl(url)) return { ok: false, error: 'That link is not on the list of pages Bastion opens.' };
+    await shell.openExternal(url);
     return { ok: true };
   });
 
@@ -149,7 +163,7 @@ function registerIpc() {
     return icons.providers({ keyIds });
   });
 
-  // Tips and feedback (electron/support.js).
+  // Feedback via GitHub issues (electron/support.js).
   require('./support').register(ipcMain);
 
   // Push-to-talk: macOS microphone prompt (electron/voice.js).

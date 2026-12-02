@@ -580,23 +580,8 @@ const mock = {
     async providers() { return { claude: null, openai: null, grok: null }; },
   },
 
-  // Tips and feedback. Nothing is sent and no checkout opens in the preview.
+  // Feedback. Nothing is sent and no browser page opens in the preview.
   support: {
-    async tipsProfile() {
-      await wait(jitter(450));
-      return {
-        ok: true,
-        profile: { name: 'Beyond Apps', tagline: 'Independent, ad-free apps', currency: 'usd', presets: [3, 5, 10, 25], min: 1, max: 500, supporterCount: 1284 },
-      };
-    },
-    async startTip(req) {
-      await wait(jitter(700));
-      const amount = req && req.amount;
-      if (typeof amount !== 'number' || !Number.isFinite(amount)) return { ok: false, error: 'Please choose an amount.' };
-      if (amount < 1 || amount > 500) return { ok: false, error: 'Please choose an amount between 1 and 500 USD.' };
-      console.info('[mock] support.startTip', req);
-      return { ok: true, url: 'https://checkout.stripe.com/c/pay/sample' };
-    },
     async sendFeedback(payload) {
       await wait(jitter(800));
       const kinds = ['idea', 'bug', 'love'];
@@ -604,9 +589,12 @@ const mock = {
       if (!payload || !kinds.includes(payload.kind)) return { ok: false, error: 'Please pick what kind of feedback this is.' };
       if (message.length < 3) return { ok: false, error: 'Please write a little more so we know what you mean.' };
       if (message.length > 2000) return { ok: false, error: 'That message is a bit long. Please keep it under 2000 characters.' };
-      if (payload.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(payload.email).trim())) return { ok: false, error: 'That email address does not look right.' };
       console.info('[mock] support.sendFeedback', payload);
-      return { ok: true, via: 'email', message: 'Preview only: in the app your mail app opens with the message ready to send.' };
+      return { ok: true, message: 'Preview only: in the app a pre-filled GitHub issue opens in your browser for you to submit.' };
+    },
+    async openIssues() {
+      console.info('[mock] support.openIssues');
+      return { ok: true };
     },
     async systemInfo() {
       return { ok: true, system: { platform: 'darwin', arch: 'arm64', osVersion: 'Darwin 24.1.0 (sample)', appVersion: '0.1.0-preview' } };

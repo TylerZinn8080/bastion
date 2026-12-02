@@ -3,6 +3,7 @@
 // store; nothing is invented.
 import { readPrefs, PREFS_EVENT } from './settings.js';
 import { createExposureRadar } from '../viz/exposure-radar.js';
+import { scoreView, splitMappings, mappingsMeta } from '../honest.js';
 
 const DEG = Math.PI / 180;
 
@@ -265,7 +266,8 @@ export function mount(el, ctx) {
     runBtn.disabled = scanning;
     runBtn.textContent = scanning ? (p && p.total ? 'Scanning ' + Math.min(p.total, Number(p.index) + 1) + '/' + p.total : 'Scanning') : st.report ? 'Run deep scan again' : 'Run deep scan';
     $('[data-progress]').style.width = (scanning ? progFrac() * 100 : st.report ? 100 : 0) + '%';
-    $('[data-led]').dataset.state = scanning ? 'scan' : !st.report ? 'idle' : st.report.checks.some((c) => c.status === 'risk') ? 'risk' : 'ok';
+    // Green only when nothing is open AND nothing is unknown.
+    $('[data-led]').dataset.state = scanning ? 'scan' : !st.report ? 'idle' : st.report.checks.some((c) => c.status === 'risk') ? 'risk' : st.report.checks.some((c) => c.status !== 'ok' && c.status !== 'warn') ? 'unknown' : 'ok';
     $('[data-bar-status]').textContent = scanning ? 'Scanning' : st.report ? 'Last scan ' + (fmtTime(st.report.finishedAt) || 'time unknown') : 'No scan yet';
     const ov = store.get('overview');
     const gw = ov && ov.gateway;
@@ -337,7 +339,7 @@ export function mount(el, ctx) {
         : statusTag(c);
       const extra = c.id === 'unknown-devices' && c.state === 'done'
         ? '<button class="nv-mini" type="button" data-go="devices">See devices</button>' : '';
-      const upnpLink = c.id === 'upnp' && c.state === 'done' && st.report && Array.isArray(st.report.upnpMappings) && st.report.upnpMappings.length
+      const upnpLink = c.id === 'upnp' && c.state === 'done' && st.report && splitMappings(st.report.upnpMappings).all.length
         ? '<button class="nv-mini" type="button" data-jump="upnp">See mappings</button>' : '';
       return `
         <li class="sh-row${c.id === hotId ? ' is-hot' : ''}" data-state="${esc(state)}" data-id="${esc(c.id)}">
@@ -445,28 +447,16 @@ export function mount(el, ctx) {
   function renderScore() {
     const arc = $('[data-arc]');
     const wrap = $('[data-dial-wrap]');
-    const scanning = isScanning();
-    const has = st.report && Number.isFinite(Number(st.report.score));
-    const score = has ? Math.max(0, Math.min(100, Math.round(Number(st.report.score)))) : null;
-    let level = 'none';
-    let word = 'No scan yet';
-    if (score != null) {
-      if (score >= 80) { level = 'ok'; word = 'Well sealed'; } else if (score >= 50) { level = 'warn'; word = 'Needs attention'; } else { level = 'risk'; word = 'Exposed'; }
-    }
-    if (scanning) { word = 'Scanning'; level = 'none'; }
-    wrap.dataset.level = level;
-    arc.setAttribute('stroke-dasharray', score == null ? '0 100' : score + ' 100');
-    arc.style.opacity = score == null || score === 0 ? '0' : '1';
-    $('[data-dial]').setAttribute('aria-label', score == null ? 'Security score: no scan yet' : 'Security score ' + score + ' out of 100, ' + word.toLowerCase());
-    $('[data-score]').textContent = score == null ? '--' : String(score);
-    $('[data-score-word]').textContent = word;
-    $('[data-score-meta]').textContent = score == null ? '' : 'out of 100';
-    const unknown = st.report ? st.report.checks.filter((c) => c.status === 'unknown').length : 0;
-    $('[data-score-note]').textContent = score == null
-      ? 'The score appears after the first scan.'
-      : unknown
-        ? unknown + ' check' + (unknown === 1 ? ' was' : 's were') + ' not measurable from this computer and ' + (unknown === 1 ? 'is' : 'are') + ' not counted as safe.'
-        : 'Every check returned a result.';
+    // score === null (withheld) shows "—" with no level word; 0 is drawn only when the engine said 0.
+    const v = scoreView(st.report, { scanning: isScanning() });
+    wrap.dataset.level = v.level;
+    arc.setAttribute('stroke-dasharray', v.score == null ? '0 100' : v.score + ' 100');
+    arc.style.opacity = v.score == null || v.score === 0 ? '0' : '1';
+    $('[data-dial]').setAttribute('aria-label', v.aria);
+    $('[data-score]').textContent = v.text;
+    $('[data-score-word]').textContent = v.word;
+    $('[data-score-meta]').textContent = v.score == null ? (v.coverage || '') : 'out of 100' + (v.coverage ? ' · ' + v.coverage.replace(/^Based/, 'based') : '');
+    $('[data-score-note]').textContent = v.note;
   }
 
   // ---------- tables ----------
@@ -481,21 +471,22 @@ export function mount(el, ctx) {
       $('[data-ports-meta]').textContent = '';
       return;
     }
-    const maps = Array.isArray(st.report.upnpMappings) ? st.report.upnpMappings : [];
+    const { all: maps, disabled } = splitMappings(st.report.upnpMappings);
     const upnp = st.report.checks.find((c) => c.id === 'upnp');
-    $('[data-upnp-meta]').textContent = maps.length ? maps.length + ' forward' + (maps.length === 1 ? '' : 's') : '';
+    $('[data-upnp-meta]').textContent = mappingsMeta(maps);
     if (maps.length) {
       upBox.innerHTML = `
         <div class="sh-table-wrap"><table class="sh-table">
-          <thead><tr><th>Proto</th><th>External</th><th>Internal client</th><th>Port</th><th>Description</th></tr></thead>
-          <tbody>${maps.map((m) => `<tr>
+          <thead><tr><th>Proto</th><th>External</th><th>Internal client</th><th>Port</th><th>Description</th><th>State</th></tr></thead>
+          <tbody>${maps.map((m) => `<tr${m.enabled === false ? ' class="is-disabled"' : ''}>
             <td>${esc(String(m.protocol || '').toUpperCase() || '?')}</td>
             <td class="sh-n">${esc(m.externalPort)}</td>
             <td class="sh-n">${esc(m.internalClient || 'unknown')}</td>
             <td class="sh-n">${esc(m.internalPort)}</td>
-            <td class="sh-desc">${esc(m.description || '')}</td></tr>`).join('')}</tbody>
+            <td class="sh-desc">${esc(m.description || '')}</td>
+            <td>${m.enabled === false ? '<span class="pill pill--unknown">Disabled</span>' : '<span class="pill pill--warn">Open</span>'}</td></tr>`).join('')}</tbody>
         </table></div>
-        <p class="sh-fine">Each line is a hole a device on your network asked the router to open to the internet.</p>`;
+        <p class="sh-fine">Each open line is a hole a device on your network asked the router to open to the internet.${disabled.length ? ' Disabled lines are listed by the router but switched off, so they are not counted as open.' : ''}</p>`;
     } else if (upnp && upnp.status === 'unknown') {
       upBox.innerHTML = '<p class="empty-state">The router did not answer UPnP queries, so port forwards are unknown. If UPnP is on, check its port-forwarding page in the router admin.</p>';
     } else if (upnp && upnp.status === 'ok') {
@@ -534,7 +525,7 @@ export function mount(el, ctx) {
     renderAll();
     try {
       // The shell toasts the outcome; this view only reflects it.
-      const r = await ctx.runScan({ depth: prefs.scanDepth });
+      const r = await ctx.runScan();
       if (!alive) return;
       if (isReport(r)) st.report = r;
       else st.scanError = (r && (r.error || (Array.isArray(r.errors) && r.errors.join('; ')))) || 'The scanner returned no result.';

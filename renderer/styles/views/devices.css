@@ -25,6 +25,7 @@
 .v-devices .dv-meta{font:500 12px/1 var(--nf-m);color:var(--muted);font-variant-numeric:tabular-nums}
 .v-devices .dv-note{margin:0;display:flex;gap:10px;padding:12px 14px;border-radius:16px;background:rgba(183,169,255,.06);border:1px solid var(--line-2);font-size:13px;line-height:1.55;color:var(--muted)}
 .v-devices .dv-fine{margin:0;font-size:13px;line-height:1.55;color:var(--muted)}
+.v-devices .dv-sweep{margin:0 0 12px;color:var(--lavender)}
 
 /* filters: pill segment, search: glass field */
 .v-devices .dv-filters{display:inline-flex;flex-wrap:wrap;gap:2px;padding:4px;border-radius:999px;background:rgba(255,255,255,.03);border:1px solid var(--line)}

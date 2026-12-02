@@ -3,6 +3,8 @@
 import api, { isMock } from './api.js';
 import { store } from './store.js';
 import { mountAmbient } from './ambient.js';
+import { readPrefs } from './views/settings.js';
+import { countStatuses } from './honest.js';
 
 const VIEWS = [
   { id: 'home', label: 'Home', icon: '<path d="M3.5 10.5L12 3.5l8.5 7"/><path d="M5.5 9v11h13V9"/><path d="M10 20v-6h4v6"/>' },
@@ -11,7 +13,7 @@ const VIEWS = [
   { id: 'devices', label: 'Devices', icon: '<rect x="3" y="4" width="13" height="10" rx="1"/><path d="M7 18h5"/><rect x="17.5" y="9" width="4" height="11" rx="1"/>' },
   { id: 'agents', label: 'Agents', icon: '<path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z"/>' },
   { id: 'settings', label: 'Settings', icon: '<circle cx="12" cy="12" r="3"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1"/>' },
-  { id: 'support', label: 'Support', icon: '<path d="M12 20.5s-7.5-4.6-7.5-10.2A4.3 4.3 0 0 1 12 7.6a4.3 4.3 0 0 1 7.5 2.7c0 5.6-7.5 10.2-7.5 10.2z"/>' },
+  { id: 'support', label: 'Feedback', icon: '<path d="M4.5 5.5h15v10h-8l-4.5 3.5v-3.5h-2.5z"/>' },
 ];
 
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -103,21 +105,22 @@ function refresh(keys = Object.keys(loaders)) {
 
 let scanPromise = null;
 
-// opts (for example { depth }) is forwarded to the engine; main.js currently ignores it.
-function runScan(opts) {
+function runScan() {
   if (scanPromise) return scanPromise;
   store.set('scanProgress', { running: true, index: 0, total: 0, id: null, title: 'Starting scan', seen: {}, startedAt: Date.now() });
   scanPromise = (async () => {
     try {
-      const report = opts ? await api.network.scan(opts) : await api.network.scan();
+      const report = await api.network.scan();
       // An empty check list means the engine failed (guard() fallback), never "all clear".
       if (!report || !Array.isArray(report.checks) || report.checks.length === 0) {
         throw new Error((report && (report.error || (report.errors || [])[0])) || 'The scan returned no results.');
       }
       store.patch('scanProgress', { running: false, finishedAt: Date.now() });
       store.set('scan', report);
-      const risks = report.checks.filter((c) => c.status === 'risk').length;
-      if (risks) toast(`Scan finished: ${risks} open ${risks === 1 ? 'door' : 'doors'} found.`, 'risk');
+      const c = countStatuses(report.checks);
+      const unknownNote = c.unknown ? ` ${c.unknown} ${c.unknown === 1 ? 'check' : 'checks'} could not be measured.` : '';
+      if (c.risk) toast(`Scan finished: ${c.risk} open ${c.risk === 1 ? 'door' : 'doors'} found.${unknownNote}`, 'risk');
+      else if (c.unknown) toast(`Scan finished: no open doors found.${unknownNote}`, 'info');
       else toast('Scan finished: no open doors found.', 'ok');
       return report;
     } catch (err) {
@@ -138,32 +141,24 @@ function runSpeed() {
   store.set('speedProgress', { running: true, phase: 'ping', progress: 0, pingMs: null, mbps: null, downMbps: null, upMbps: null });
   speedPromise = (async () => {
     try {
-      let result = await api.speed.run();
-      if (!result || typeof result.downMbps !== 'number') {
-        throw new Error((result && (result.error || (result.errors || [])[0])) || 'The speed test returned no result.');
+      const result = await api.speed.run();
+      const errs = result && Array.isArray(result.errors) ? result.errors.filter(Boolean) : [];
+      // SpeedResult numbers are number | null (null = not measured, never 0). `notes` are caveats
+      // on a valid result, not errors (docs/CONTRACT.md).
+      const cancelled = !!result && (result.cancelled === true || errs.some((e) => /^Speed test cancelled/i.test(String(e))));
+      if (cancelled) {
+        store.patch('speedProgress', { running: false, phase: 'done', progress: 1 });
+        toast('Speed test cancelled.', 'info');
+        return result;
       }
-      const errs = Array.isArray(result.errors) ? result.errors : [];
-      const cancelled = errs.some((e) => /cancel/i.test(e));
-      // engine/speed.js reports unmeasured values as 0. No latency means nothing was measured
-      // (server unreachable, or another test already running): that is a failure, not a 0 Mbps result.
-      if (!cancelled && !(result.pingMs > 0)) {
-        throw new Error(errs[0] || 'The speed test returned no result.');
+      if (!result || speedMeasuredNothing(result)) {
+        throw new Error((result && (result.error || errs[0])) || 'The speed test returned no result.');
       }
       store.patch('speedProgress', { running: false, phase: 'done', progress: 1 });
-      if (cancelled) {
-        toast('Speed test cancelled.', 'info');
-      } else {
-        const aborted = errs.some((e) => /^Speed test failed/i.test(e));
-        const unmeasured = (re, v) => errs.some((e) => re.test(e)) || (aborted && !(v > 0));
-        result = {
-          ...result,
-          downMbps: unmeasured(/^Download was not measured/i, result.downMbps) ? null : result.downMbps,
-          upMbps: unmeasured(/^Upload was not measured/i, result.upMbps) ? null : result.upMbps,
-        };
-        store.set('speed', result);
-        if (result.errors && result.errors.length) toast(`Speed test finished with problems: ${result.errors[0]}`, 'warn');
-        else toast(`Speed test: ${fmtMbps(result.downMbps)} down, ${fmtMbps(result.upMbps)} up.`, 'ok');
-      }
+      store.set('speed', result);
+      const summary = `${fmtMbps(result.downMbps)} down, ${fmtMbps(result.upMbps)} up`;
+      if (errs.length) toast(`Speed test finished with problems (${summary}): ${errs[0]}`, 'warn');
+      else toast(`Speed test: ${summary}.`, 'ok');
       return result;
     } catch (err) {
       store.patch('speedProgress', { running: false, phase: 'done', error: errMsg(err) });
@@ -176,8 +171,21 @@ function runSpeed() {
   return speedPromise;
 }
 
+// A result failed only when no number at all was measured.
+function speedMeasuredNothing(r) {
+  return ['pingMs', 'jitterMs', 'downMbps', 'upMbps'].every((k) => typeof r[k] !== 'number' || !Number.isFinite(r[k]));
+}
+
+// Lists from the engine may carry errors (kept across IPC by renderer/js/ipc-envelope.js).
+function listErrors(list) {
+  return Array.isArray(list) && Array.isArray(list.errors) ? list.errors.filter((e) => typeof e === 'string' && e) : [];
+}
+function listFailed(list) {
+  return Array.isArray(list) && list.length === 0 && listErrors(list).length > 0;
+}
+
 function fmtMbps(v) {
-  if (typeof v !== 'number' || !Number.isFinite(v)) return '--';
+  if (typeof v !== 'number' || !Number.isFinite(v)) return 'not measured';
   return `${v >= 100 ? Math.round(v) : v.toFixed(1)} Mbps`;
 }
 
@@ -229,12 +237,14 @@ function snapshot() {
     scan: scan ? {
       finishedAt: scan.finishedAt,
       score: scan.score,
+      scoreNote: scan.scoreNote ?? null,
+      coverage: scan.coverage || null,
       checks: (scan.checks || []).map((c) => ({ id: c.id, title: c.title, status: c.status, severity: c.severity, evidence: c.evidence, fix: c.fix ? c.fix.label : null })),
       upnpMappings: scan.upnpMappings || [],
       openPorts: scan.openPorts || [],
     } : null,
     wifi: wifi && wifi.supported !== false ? {
-      ssid: wifi.ssid, band: wifi.band, channel: wifi.channel, widthMHz: wifi.widthMHz, rssi: wifi.rssi,
+      ssid: wifi.ssid, band: wifi.band, channel: wifi.channel, widthMHz: wifi.widthMHz, rssi: wifi.rssi, rssiSource: wifi.rssiSource ?? null,
       signalPct: wifi.signalPct, rxMbps: wifi.rxMbps, txMbps: wifi.txMbps, security: wifi.security, nomap: wifi.nomap,
     } : (wifi ? { supported: false } : null),
     survey: survey && survey.supported !== false ? {
@@ -246,14 +256,18 @@ function snapshot() {
     dns: dns ? { servers: dns.servers, provider: dns.provider, encrypted: dns.encrypted, gatewayIsResolver: dns.gatewayIsResolver } : null,
     speed: speed ? { downMbps: speed.downMbps, upMbps: speed.upMbps, pingMs: speed.pingMs, jitterMs: speed.jitterMs, server: speed.server, at: speed.at } : null,
     devices: Array.isArray(devices) ? {
-      count: devices.length,
+      // An empty list that came with errors is "unknown", not zero devices.
+      count: listFailed(devices) ? null : devices.length,
+      errors: listErrors(devices),
+      sweepNote: typeof devices.sweepNote === 'string' ? devices.sweepNote : null,
       list: devices.slice(0, 80).map((d) => ({
         ip: d.ip, mac: d.mac, vendor: d.vendor, hostname: d.hostname,
         randomizedMac: d.randomizedMac, isGateway: d.isGateway, isThisComputer: d.isThisComputer,
       })),
     } : null,
     connections: Array.isArray(connections) ? {
-      count: connections.length,
+      count: listFailed(connections) ? null : connections.length,
+      errors: listErrors(connections),
       top: [...byRemote.values()].sort((a, b) => b.count - a.count).slice(0, 40),
     } : null,
   };
@@ -416,6 +430,12 @@ function updateRailStatus() {
   } else if (ov === undefined) {
     kind = 'info';
     label = 'Connecting';
+  } else {
+    // Green only after a scan in which every check returned a result.
+    const scan = store.get('scan');
+    const unknown = scan && Array.isArray(scan.checks) ? countStatuses(scan.checks).unknown : null;
+    if (unknown === null) { kind = 'info'; label = 'Not scanned'; }
+    else if (unknown > 0) { kind = 'info'; label = `Watching · ${unknown} unknown`; }
   }
   dot.className = `dot dot--${kind} blink`;
   live.className = `live live--${kind}`;
@@ -607,9 +627,13 @@ function boot() {
   navigate('home');
 
   refresh();
-  load('overview').then(() => {
-    runScan().catch(() => {});
-  });
+  // "Run a scan when Bastion opens" (Settings) is honoured here.
+  // Default off: a fresh install never probes the router until the user asks (stored value must be true).
+  if (readPrefs().scanOnOpen === true) {
+    load('overview').then(() => {
+      runScan().catch(() => {});
+    });
+  }
   startWatch();
 
   if (isMock) {

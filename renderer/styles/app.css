@@ -549,6 +549,11 @@ input, textarea, [contenteditable], .selectable { user-select: text; }
 .boot-error { padding: 40px var(--gutter); max-width: 70ch; }
 .boot-error pre { white-space: pre-wrap; font: 12px/1.5 var(--f-mono); color: var(--danger-text); }
 
+/* Packaged app without window.bastion (renderer/js/api.js): an error, never sample data. */
+.fatal-screen { margin: auto; padding: 64px var(--gutter, 32px); max-width: 62ch; display: grid; gap: 14px; align-content: center; min-height: 100vh; -webkit-app-region: drag; }
+.fatal-screen h1 { margin: 0; font: 700 clamp(28px, 2vw + 18px, 40px)/1.1 var(--f-display); color: var(--danger-text); }
+.fatal-screen p:not(.eyebrow) { margin: 0; color: var(--text); font: 15px/1.6 var(--f-ui); -webkit-app-region: no-drag; user-select: text; }
+
 @media (prefers-reduced-motion: reduce) {
   .view { transition: opacity .01s; transform: none; }
   .tabbar__thumb { transition: none; }

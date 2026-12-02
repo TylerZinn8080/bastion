@@ -1,4 +1,4 @@
-/* Support view (tips + feedback). Scoped under .v-support; colours and type come from tokens.css. */
+/* Feedback & help view (GitHub issues). Scoped under .v-support; colours and type come from tokens.css. */
 
 .v-support{display:flex;flex-direction:column;gap:20px;min-width:0}
 .v-support [hidden]{display:none!important}
@@ -7,7 +7,8 @@
 .v-support .su-lede{margin:0;max-width:48ch;color:var(--muted);font-size:15px;line-height:1.55}
 
 .v-support .su-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.15fr);gap:20px;align-items:stretch}
-.v-support .su-fb{grid-column:1/-1}
+.v-support .su-fb,.v-support .su-help{grid-column:1/-1}
+.v-support .su-help{display:flex;flex-direction:column;gap:12px}
 @media (max-width:900px){.v-support .su-grid{grid-template-columns:minmax(0,1fr)}}
 
 /* glass card */

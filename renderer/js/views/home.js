@@ -4,6 +4,8 @@
 // Everything shown comes from the store (real data in Electron); anything we cannot know is
 // labelled as unknown, never invented.
 
+import { riskSummary, signalText, deviceKind } from '../honest.js';
+
 const STATUS_RANK = { risk: 0, warn: 1, unknown: 2, ok: 3 };
 const SEVERITY_RANK = { critical: 0, high: 1, medium: 2, low: 3, info: 4 };
 const PROVIDERS = [
@@ -173,7 +175,6 @@ const I_ROUTER = svg('<rect x="3" y="13" width="18" height="7" rx="2"/><path d="
 const I_SCAN = svg('<path d="M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3"/><path d="M4 12h16"/>', 14);
 const I_BOLT = svg('<path d="M13 2L4 14h7l-1 8 9-12h-7l1-8z"/>', 18);
 const I_DEV = {
-  phone: svg('<rect x="7" y="2" width="10" height="20" rx="2.5"/><path d="M11 18h2"/>'),
   laptop: svg('<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M2 20h20"/>'),
   router: svg('<rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 13l-1-6M17 13l1-6"/>'),
   unknown: svg('<circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .8-1 1.5V14M12 17.5h.01"/>'),
@@ -215,7 +216,7 @@ export function mount(el, ctx) {
 
         <div class="nv-hero__inner">
           <div class="nv-status nv-rise" style="--d:.05s" data-ref="status">
-            <span class="nv-status__dot"></span><span data-ref="statusText">Shield active</span>
+            <span class="nv-status__dot"></span><span data-ref="statusText">Watching for changes</span>
           </div>
           <div class="nv-timer nv-rise" style="--d:.12s" data-ref="timer" role="timer">00:00:00</div>
           <div class="nv-timer-l nv-rise" style="--d:.18s" data-ref="timerLabel">Watching your network</div>
@@ -289,7 +290,7 @@ export function mount(el, ctx) {
             <div class="nv-eyebrow">Right now on your network</div>
             <h2 id="nvBelowTitle${uid}" data-ref="headline">Your network, under watch.</h2>
           </div>
-          <p data-ref="summary">Looking at your router, Wi-Fi and the devices around you.</p>
+          <p data-ref="summary">Your router has not been scanned yet.</p>
         </div>
 
         <div class="nv-grid">
@@ -517,18 +518,20 @@ export function mount(el, ctx) {
         text: sp.total ? `Scanning · check ${Math.min((sp.index || 0) + 1, sp.total)}/${sp.total}` : 'Scanning · starting',
       };
     }
-    const prefix = watchState().on ? 'Shield active' : 'Shield paused';
+    // Nothing is blocked: Bastion watches and reports, so the words say exactly that.
+    const prefix = watchState().on ? 'Watching for changes' : 'Watching paused';
     if (hasScan) {
       const c = countBy(scan.checks);
       if (c.risk > 0) return { tone: 'risk', text: `${prefix} · ${plural(c.risk, 'door', 'doors')} open` };
       const ds = doorState(scan.checks);
       if (ds === 'blind') return { tone: 'warn', text: `${prefix} · router not reachable` };
       if (ds === 'partial') return { tone: 'warn', text: `${prefix} · ${plural(untestedDoors(scan.checks), 'door', 'doors')} not tested` };
-      if (c.warn > 0) return { tone: 'warn', text: `${prefix} · ${c.warn} to tighten` };
+      if (c.warn > 0) return { tone: 'warn', text: `${prefix} · ${c.warn} to tighten${c.unknown ? ` · ${c.unknown} unknown` : ''}` };
+      if (c.unknown > 0) return { tone: 'unknown', text: `${prefix} · nothing open found · ${c.unknown} unknown` };
       return { tone: watchState().on ? 'ok' : 'paused', text: `${prefix} · all clear` };
     }
     if (sp.error) return { tone: 'warn', text: `${prefix} · last scan failed` };
-    return { tone: 'scan', text: `${prefix} · first scan pending` };
+    return { tone: 'unknown', text: `${prefix} · router not scanned yet` };
   }
 
   function renderStatus() {
@@ -569,17 +572,23 @@ export function mount(el, ctx) {
           ? 'Bastion could not reach your router from this computer, so its doors were not tested.'
           : `Nothing open that we can see, but ${plural(untestedDoors(scan.checks), 'router door was', 'router doors were')} not tested.`;
         if (scanErr) summary += ` ${scanErr}`;
+      } else if (counts.unknown) {
+        // Unknown checks are never an all-clear: no green headline while any result is missing.
+        headline = 'No open doors seen.';
+        const unk = `${plural(counts.unknown, 'check', 'checks')} could not be measured from this computer, so ${counts.unknown === 1 ? 'its' : 'their'} result is unknown.`;
+        summary = counts.warn
+          ? `Nothing is wide open. ${plural(counts.warn, 'setting is', 'settings are')} worth tightening. ${unk}`
+          : `Nothing open that we can see. ${unk}`;
       } else {
         headline = 'Faster, quieter, closed.';
         tone = 'clear';
         if (counts.warn) summary = `Nothing is wide open. ${plural(counts.warn, 'setting is', 'settings are')} worth tightening${worst ? `, starting with: ${worst.title.replace(/\.$/, '')}` : ''}.`;
-        else if (counts.unknown) summary = `Nothing open that we can see. ${plural(counts.unknown, 'check needs', 'checks need')} a look inside the router to confirm.`;
         else summary = 'Every check passed. Bastion keeps watching and will tell you if anything changes.';
       }
     } else if (sp.error) {
       summary = `The last scan did not finish: ${sp.error}`;
     } else {
-      summary = 'Looking at your router, Wi-Fi and the devices around you.';
+      summary = 'Your router has not been scanned yet. Press Scan now to check it; the scan only reads and changes nothing.';
     }
 
     if (ref.headline.textContent !== headline) {
@@ -681,7 +690,10 @@ export function mount(el, ctx) {
       if (dns.encrypted === true) { dohText = 'DoH on'; dohTone = 'ok'; }
       else if (dns.encrypted === false) { dohText = 'DoH off'; dohTone = 'warn'; }
       else dohText = 'DoH unknown';
-      dohTitle = [dns.provider, (dns.servers || []).slice(0, 2).join(', ')].filter(Boolean).join(' · ') || 'DNS';
+      // provider is a full sentence from the engine ("Your router or a local resolver at 192.168.1.1");
+      // show it as-is in the tooltip and add servers only when the phrase does not already name them.
+      const servers = (dns.servers || []).slice(0, 2).filter((x) => !(dns.provider && String(dns.provider).includes(x)));
+      dohTitle = [dns.provider, servers.length ? `DNS ${servers.join(', ')}` : null].filter(Boolean).join('. ') || 'DNS';
     }
     ref.dohPill.textContent = dohText;
     ref.dohPill.dataset.tone = dohTone;
@@ -693,9 +705,10 @@ export function mount(el, ctx) {
     let riskTone = 'unknown';
     if (sp.running && !hasScan) riskText = 'Scanning';
     else if (hasScan) {
-      const n = countBy(scan.checks).risk;
-      riskText = n ? plural(n, 'risk', 'risks') : 'No risks';
-      riskTone = n ? 'risk' : 'ok';
+      // Never green while any check is unknown.
+      const rs = riskSummary(scan.checks);
+      riskText = rs.text;
+      riskTone = rs.tone;
     }
     ref.riskPill.textContent = riskText;
     ref.riskPill.dataset.tone = riskTone;
@@ -875,8 +888,8 @@ export function mount(el, ctx) {
     // Wi-Fi radio line
     if (wifi && wifi.supported !== false && (isNum(wifi.signalPct) || isNum(wifi.rssi) || isNum(wifi.rxMbps))) {
       const bits = [];
-      if (isNum(wifi.signalPct)) bits.push(`Signal ${Math.round(wifi.signalPct)}%`);
-      if (isNum(wifi.rssi)) bits.push(`${wifi.rssi} dBm`);
+      // dBm only when measured; a percentage-derived value is shown as an estimate (honesty rule 4).
+      if (isNum(wifi.signalPct) || isNum(wifi.rssi)) bits.push(`Signal ${signalText(wifi)}`);
       if (isNum(wifi.rxMbps)) bits.push(`link ${Math.round(wifi.rxMbps)} Mbps`);
       if (wifi.security) bits.push(wifi.security);
       ref.signal.textContent = bits.join(' · ');
@@ -985,7 +998,9 @@ export function mount(el, ctx) {
     const shown = [...devices].sort((a, b) => score(a) - score(b)).slice(0, 4);
     for (const d of shown) {
       const isNew = newMacs.has(devKey(d));
-      const kind = d.isGateway ? 'router' : d.isThisComputer ? 'laptop' : d.randomizedMac ? 'phone' : 'unknown';
+      // A randomized MAC says nothing about the device type: generic icon, "private address" label.
+      const kindRaw = deviceKind(d);
+      const kind = kindRaw === 'computer' ? 'laptop' : kindRaw;
       const name = d.isThisComputer ? 'This computer' : d.isGateway ? (d.vendor ? `${d.vendor} router` : 'Router') : (d.hostname || d.vendor || 'Unknown device');
       const meta = [d.ip, d.randomizedMac ? 'private address' : (d.isThisComputer || d.isGateway ? null : d.vendor && d.hostname ? d.vendor : null)].filter(Boolean).join(' · ');
       const badge = isNew ? 'new' : d.isGateway ? 'router' : d.isThisComputer ? 'you' : d.randomizedMac ? 'private' : null;

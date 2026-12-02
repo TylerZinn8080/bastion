@@ -87,6 +87,7 @@
 .v-shield .sh-live:has([data-state="idle"]){color:var(--muted);background:rgba(255,255,255,.04);border-color:var(--line)}
 .v-shield .sh-live:has([data-state="ok"]){color:var(--mint);background:rgba(158,240,196,.08);border-color:rgba(158,240,196,.25)}
 .v-shield .sh-live:has([data-state="risk"]){color:var(--coral);background:rgba(255,142,122,.08);border-color:rgba(255,142,122,.3)}
+.v-shield .sh-live:has([data-state="unknown"]){color:var(--lavender);background:rgba(183,169,255,.08);border-color:rgba(183,169,255,.28)}
 .v-shield .sh-live:has([data-state="scan"]){color:var(--sky);background:rgba(143,211,255,.08);border-color:rgba(143,211,255,.28)}
 .v-shield .sh-led[data-state="scan"]{animation:sh-blink 1.2s ease-in-out infinite}
 .v-shield .sh-bar-right{margin-left:auto}
@@ -249,6 +250,7 @@
 .v-shield .sh-table th{text-align:left;padding:12px 12px 10px;font:600 12px/1 var(--nf-u);color:var(--muted);border-bottom:1px solid var(--line-2);white-space:nowrap}
 .v-shield .sh-table td{padding:10px 12px;border-bottom:1px solid var(--line);vertical-align:top}
 .v-shield .sh-table tbody tr:last-child td{border-bottom:0}
+.v-shield .sh-table tr.is-disabled td{color:var(--muted);opacity:.7}
 .v-shield .sh-n{font-family:var(--nf-m);font-size:12px;font-variant-numeric:tabular-nums;white-space:nowrap;color:var(--lavender)}
 .v-shield .sh-desc{color:var(--muted);word-break:break-word}
 .v-shield .sh-portlist{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:6px}

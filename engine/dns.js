@@ -16,12 +16,19 @@ const PROVIDERS = {
   '2620:fe::fe': 'Quad9', '2620:fe::9': 'Quad9',
 };
 
+function isLocalResolver(ip, gateway) {
+  const s = String(ip || '').toLowerCase();
+  return s === gateway || isPrivateIPv4(s) || /^127\./.test(s) || s === '::1' || /^fe[89ab][0-9a-f]:/.test(s) || /^f[cd][0-9a-f]{0,2}:/.test(s);
+}
+
+// Rule 5: name only what is known. A listed public resolver by name; a private address is
+// "your router or a local resolver"; any other public address is "an unlisted resolver". Never a guess.
 function providerFor(servers, gateway) {
-  if (!servers.length) return null;
-  const first = servers[0];
-  if (PROVIDERS[first]) return PROVIDERS[first];
-  if (first === gateway || isPrivateIPv4(first) || /^fe80:|^fd|^fc/i.test(first)) return 'ISP / router';
-  return 'Other (probably your provider)';
+  if (!servers || !servers.length) return null;
+  const first = String(servers[0]);
+  if (PROVIDERS[first.toLowerCase()]) return PROVIDERS[first.toLowerCase()];
+  if (isLocalResolver(first, gateway)) return `Your router or a local resolver at ${first}`;
+  return `An unlisted resolver at ${first}`;
 }
 
 // ---------- Windows ----------
@@ -41,19 +48,36 @@ if (-not $guid) { $guid = [string](Get-NetAdapter -InterfaceIndex $idx).Interfac
 $guid = $guid.Trim('{','}')
 $v4 = @((Get-DnsClientServerAddress -InterfaceIndex $idx -AddressFamily IPv4).ServerAddresses)
 $v6 = @((Get-DnsClientServerAddress -InterfaceIndex $idx -AddressFamily IPv6).ServerAddresses)
-$doh = @(Get-DnsClientDohServerAddress | ForEach-Object { [pscustomobject]@{ ip = [string]$_.ServerAddress; template = [string]$_.DohTemplate; auto = [bool]$_.AutoUpgrade; fallback = [bool]$_.AllowFallbackToUdp } })
-$base = 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\Dnscache\\InterfaceSpecificParameters\\{' + $guid + '}'
+$dohErr = @()
+$doh = @()
+try {
+  $doh = @(Get-DnsClientDohServerAddress -ErrorAction Stop | ForEach-Object { [pscustomobject]@{ ip = [string]$_.ServerAddress; template = [string]$_.DohTemplate; auto = [bool]$_.AutoUpgrade; fallback = [bool]$_.AllowFallbackToUdp } })
+} catch { $dohErr += ('DoH server list: ' + $_.Exception.Message) }
 $perIf = @()
-foreach ($kind in @('DohProfileSettings', 'DohInterfaceSettings')) {
-  foreach ($fam in @('Doh', 'Doh6')) {
-    foreach ($k in @(Get-ChildItem -Path ($base + '\\' + $kind + '\\' + $fam))) {
-      $p = Get-ItemProperty -Path $k.PSPath
-      $perIf += [pscustomobject]@{ ip = [string]$k.PSChildName; flags = [int64]$p.DohFlags; template = [string]$p.DohTemplate }
+if (-not $guid) {
+  $dohErr += 'the adapter GUID is unknown, so its DoH settings could not be located'
+} else {
+  $base = 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\Dnscache\\InterfaceSpecificParameters\\{' + $guid + '}'
+  foreach ($kind in @('DohProfileSettings', 'DohInterfaceSettings')) {
+    foreach ($fam in @('Doh', 'Doh6')) {
+      $path = $base + '\\' + $kind + '\\' + $fam
+      # A missing key means "nothing configured" (classic DNS); any other failure (e.g. access denied) is an error.
+      # Test-Path would also say $false for a key it cannot read, so Get-Item is used instead.
+      try { $null = Get-Item -LiteralPath $path -ErrorAction Stop }
+      catch [System.Management.Automation.ItemNotFoundException] { continue }
+      catch { $dohErr += ($kind + '\\' + $fam + ': ' + $_.Exception.Message); continue }
+      try {
+        foreach ($k in @(Get-ChildItem -LiteralPath $path -ErrorAction Stop)) {
+          $p = Get-ItemProperty -LiteralPath $k.PSPath -ErrorAction Stop
+          $perIf += [pscustomobject]@{ ip = [string]$k.PSChildName; flags = [int64]$p.DohFlags; template = [string]$p.DohTemplate }
+        }
+      } catch { $dohErr += ($kind + '\\' + $fam + ': ' + $_.Exception.Message) }
     }
   }
 }
-$auto = (Get-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\Dnscache\\Parameters').EnableAutoDoh
-ConvertTo-Json -InputObject ([pscustomobject]@{ idx = $idx; v4 = $v4; v6 = $v6; doh = $doh; perIf = $perIf; autoDoh = $auto }) -Depth 3 -Compress
+$auto = $null
+try { $auto = (Get-ItemProperty -LiteralPath 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\Dnscache\\Parameters' -ErrorAction Stop).EnableAutoDoh } catch { $dohErr += ('EnableAutoDoh: ' + $_.Exception.Message) }
+ConvertTo-Json -InputObject ([pscustomobject]@{ idx = $idx; v4 = $v4; v6 = $v6; doh = $doh; perIf = $perIf; autoDoh = $auto; dohErr = @($dohErr) }) -Depth 3 -Compress
 `;
 }
 
@@ -63,29 +87,35 @@ async function windowsStatus(route, errors) {
     errors.push(`DNS settings lookup failed: ${ps.error}`);
     return { servers: [], encrypted: null };
   }
-  const d = ps.data;
-  const v4 = asArray(d.v4).map(String).filter(Boolean);
-  const v6 = asArray(d.v6).map(String).filter((s) => s && !/^fec0:/i.test(s));
+  const st = classifyWinDns(ps.data);
+  errors.push(...st.errors);
+  return { servers: st.servers, encrypted: st.encrypted };
+}
+
+// Pure: turns the PowerShell result into { servers, encrypted, errors }.
+// encrypted is true only with evidence (a DoH entry for the server in use, or automatic DoH on for a
+// known template), false only when every DoH setting was read and none applies, and null when any
+// DoH setting could not be read (rule 1 / rule 5: a failed read is never "unencrypted").
+function classifyWinDns(d) {
+  const errors = [];
+  const v4 = asArray(d && d.v4).map(String).filter(Boolean);
+  const v6 = asArray(d && d.v6).map(String).filter((s) => s && !/^fec0:/i.test(s));
   const servers = v4.length ? v4 : v6;
+  if (!servers.length) return { servers, encrypted: null, errors };
   const known = new Map(asArray(d.doh).filter(Boolean).map((x) => [String(x.ip).toLowerCase(), x]));
   const perIf = new Map(asArray(d.perIf).filter(Boolean).map((x) => [String(x.ip).toLowerCase(), x]));
-
-  // Encrypted only with evidence: the adapter has a DoH entry for the server it uses
-  // (set in Settings > Network > DNS encryption), or automatic DoH is on for a known template.
-  let encrypted = null;
-  if (servers.length) {
-    const evidence = servers.map((s) => {
-      const key = s.toLowerCase();
-      const entry = perIf.get(key);
-      if (entry && (entry.flags > 0 || entry.template)) return true;
-      const k = known.get(key);
-      if (k && k.auto && Number(d.autoDoh) === 2) return true;
-      return false;
-    });
-    // No DoH setting for the server in use means Windows sends classic DNS on port 53.
-    encrypted = Boolean(evidence[0]);
+  const key = servers[0].toLowerCase();
+  const entry = perIf.get(key);
+  if (entry && (Number(entry.flags) > 0 || entry.template)) return { servers, encrypted: true, errors };
+  const k = known.get(key);
+  if (k && k.auto && Number(d.autoDoh) === 2) return { servers, encrypted: true, errors };
+  const readErrors = asArray(d.dohErr).map(String).filter(Boolean);
+  if (readErrors.length) {
+    errors.push(`Windows DNS encryption settings could not be read (${readErrors[0]}), so whether DNS is encrypted is unknown.`);
+    return { servers, encrypted: null, errors };
   }
-  return { servers, encrypted };
+  // Every DoH setting was read and none covers the server in use: Windows sends classic DNS on port 53.
+  return { servers, encrypted: false, errors };
 }
 
 // ---------- macOS ----------
@@ -120,8 +150,12 @@ async function dnsStatus() {
     out.encrypted = st.encrypted;
     out.provider = providerFor(st.servers, route.gateway);
     out.gatewayIsResolver = st.servers.some((s) => s === route.gateway || (isIPv4(s) && isPrivateIPv4(s)));
+    // Encryption cannot be judged without servers.
+    if (!st.servers.length) out.encrypted = null;
     if (isMac) {
-      out.note = 'macOS does not show whether an encrypted DNS profile is active without admin tools, so encryption is reported as unknown.';
+      out.note = 'macOS has no reliable system-wide signal for whether an encrypted DNS profile is active, so encryption is reported as unknown.';
+    } else if (isWin && st.encrypted === null && st.servers.length) {
+      out.note = 'Windows did not let Bastion read its DNS encryption settings, so encryption is reported as unknown.';
     } else if (isWin && st.encrypted === false) {
       out.note = 'Windows sends DNS for this connection unencrypted. Browsers with their own secure DNS setting are not covered by this check.';
     }
@@ -132,4 +166,4 @@ async function dnsStatus() {
   return out;
 }
 
-module.exports = { dnsStatus, providerFor, PROVIDERS };
+module.exports = { dnsStatus, providerFor, PROVIDERS, _internal: { classifyWinDns, isLocalResolver } };

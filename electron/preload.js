@@ -55,9 +55,8 @@ contextBridge.exposeInMainWorld('bastion', {
     providers: invoke('icons:providers'),
   },
   support: {
-    tipsProfile: invoke('support:tips-profile'),
-    startTip: invoke('support:start-tip'),
-    sendFeedback: invoke('support:send-feedback'),
+    sendFeedback: invoke('support:send-feedback'), // opens a pre-filled GitHub issue in the browser
+    openIssues: invoke('support:open-issues'),
     systemInfo: invoke('support:system-info'),
   },
   voice: {
