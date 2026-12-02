@@ -60,6 +60,8 @@ Open **Settings → Use your subscription**: Bastion finds the CLI (also in the 
 
 Bastion runs the CLI with the same privacy-minimised snapshot it sends to the APIs, passes it on stdin, switches every tool off (Claude Code: `--tools ""` plus `--disallowedTools "*"` and `dontAsk`, with your hooks and plugins not loaded; Codex: `--sandbox read-only`, approvals `never`, shell, code and browser tools disabled, your `config.toml` not loaded, and Bastion checks with `codex features list` that they really are off before the first question) and starts it in a fresh empty folder, so the model can only answer. Signed in to Codex or Claude Code with an API key instead of a plan? Bastion labels it, because those answers are billed to the key. Quitting Bastion stops any CLI still answering. Bastion never reads your login.
 
+The first time you pick a subscription agent, Bastion shows what goes out and asks you to confirm; it will not start the CLI before that. The CLI runs under your own account and can add things of its own that Bastion cannot see or filter. Claude Code: Bastion turns off your `~/.claude/CLAUDE.md`, rules, auto-memory, skills and plugins for these runs (checked on Claude Code 2.1.318), but Claude Code still sends your OS version, the folder it runs in (a random temporary folder; on Windows its path includes your account name) and any instructions your organisation's admin installed. Codex: it also sends your global instructions file `~/.codex/AGENTS.md` (or `AGENTS.override.md`) if you have one; Codex has no switch to leave it out. If that matters to you, use an API key instead.
+
 ## What it does NOT do
 
 Bastion is honest about what one computer can and cannot see. Where it cannot measure something, it says **unknown** and tells you how to find out yourself. It never shows made-up numbers.
@@ -79,7 +81,7 @@ Bastion has no account, no telemetry, no analytics and no crash reporting. Exact
 | Cloudflare speed test (`speed.cloudflare.com`) | Only when you press Run speed test | Test traffic, nothing about you beyond your IP address |
 | `api.ipify.org` | When the overview loads | A request that returns your public IP address |
 | Anthropic, OpenAI or xAI API | Only when you ask an agent a question | Your question and the network snapshot shown in the app, with your own API key |
-| Anthropic or OpenAI, through your own Claude Code / Codex | Only when you ask a "(my subscription)" agent | The same question and snapshot, sent by the CLI with your own login |
+| Anthropic or OpenAI, through your own Claude Code / Codex | Only when you ask a "(my subscription)" agent, after you confirmed the one-time notice | The same question and snapshot, sent by the CLI with your own login, plus what the CLI adds itself (OS version and run folder; Codex: your `~/.codex/AGENTS.md` if present) |
 
 Everything else stays on your local network: the scan talks only to your router's LAN address and uses standard local discovery (UPnP / SSDP). The device list reads this computer's ARP cache (no ping sweep); to show device names it sends reverse-DNS (PTR) lookups for local addresses to the DNS server your system is configured with, which is usually your router but can be your ISP's or a public resolver. Your API keys are encrypted at rest with the operating system's keychain (Electron `safeStorage`) and are sent only to the provider they belong to. AI providers handle what you send under their own terms; review them before you connect a key.
 

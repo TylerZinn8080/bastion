@@ -49,6 +49,7 @@ contextBridge.exposeInMainWorld('bastion', {
     test: invoke('agents:test'),
     ask: invoke('agents:ask'),
     cancel: invoke('agents:cancel'),
+    acknowledgeCli: invoke('agents:acknowledge-cli'),
   },
   icons: {
     forProcesses: invoke('icons:processes'),
@@ -58,6 +59,10 @@ contextBridge.exposeInMainWorld('bastion', {
     sendFeedback: invoke('support:send-feedback'), // opens a pre-filled GitHub issue in the browser
     openIssues: invoke('support:open-issues'),
     systemInfo: invoke('support:system-info'),
+  },
+  location: {
+    arm: invoke('location:arm'),       // opens a short window in which the page may ask macOS for Location
+    disarm: invoke('location:disarm'),
   },
   voice: {
     ensureMicAccess: invoke('voice:ensure-mic-access'),

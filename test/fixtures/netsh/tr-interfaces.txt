@@ -1,0 +1,22 @@
+
+Sistemde 1 arabirim var:
+
+    Ad                     : Wi-Fi
+    Açıklama               : Example Wireless Adapter 9000
+    GUID                   : 00000000-0000-4000-8000-000000000001
+    Fiziksel adres         : 02:00:00:00:00:aa
+    Durum                  : bağlandı
+    SSID                   : ExampleNet
+    BSSID                  : 02:00:00:00:01:01
+    Ağ türü                : Altyapı
+    Radyo türü             : 802.11ax
+    Kimlik doğrulaması     : WPA2-Kişisel
+    Şifreleme              : CCMP
+    Bağlantı modu          : Otomatik bağlan
+    Kanal                  : 36
+    Alma hızı (Mbps)       : 866.7
+    İletim hızı (Mbps)     : 433
+    Sinyal                 : %82
+    Profil                 : ExampleNet
+
+    Barındırılan ağ durumu : Kullanılamıyor

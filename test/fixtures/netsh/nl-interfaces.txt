@@ -1,0 +1,22 @@
+
+Er is 1 interface op het systeem:
+
+    Naam                   : Wi-Fi
+    Beschrijving           : Example Wireless Adapter 9000
+    GUID                   : 00000000-0000-4000-8000-000000000001
+    Fysiek adres           : 02:00:00:00:00:aa
+    Status                 : verbonden
+    SSID                   : ExampleNet
+    BSSID                  : 02:00:00:00:01:01
+    Netwerktype            : Infrastructuur
+    Radiotype              : 802.11ax
+    Verificatie            : WPA2-Personal
+    Codering               : CCMP
+    Verbindingsmodus       : Automatisch verbinden
+    Kanaal                 : 36
+    Ontvangstsnelheid (Mbps) : 866.7
+    Verzendsnelheid (Mbps) : 433
+    Signaal                : 82%
+    Profiel                : ExampleNet
+
+    Status van gehost netwerk : Niet beschikbaar

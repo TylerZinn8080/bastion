@@ -1,0 +1,41 @@
+Nome interfaccia : Wi-Fi
+Attualmente sono visibili 3 reti.
+
+SSID 1 : ExampleNet
+    Tipo di rete            : Infrastruttura
+    Autenticazione          : WPA2-Personal
+    Crittografia            : CCMP
+    BSSID 1                 : 02:00:00:00:01:01
+         Segnale            : 82%
+         Tipo frequenza radio : 802.11ax
+         Canale             : 36
+         Velocità di base (Mbps) : 6 12 24
+         Altre velocità (Mbps) : 9 18 36 48 54
+    BSSID 2                 : 02:00:00:00:01:02
+         Segnale            : 64%
+         Tipo frequenza radio : 802.11n
+         Canale             : 6
+         Velocità di base (Mbps) : 6 12 24
+         Altre velocità (Mbps) : 9 18 36 48 54
+
+SSID 2 : Neighbour-A
+    Tipo di rete            : Infrastruttura
+    Autenticazione          : WPA3-Personal
+    Crittografia            : CCMP
+    BSSID 1                 : 02:00:00:00:02:01
+         Segnale            : 40%
+         Tipo frequenza radio : 802.11ac
+         Canale             : 11
+         Velocità di base (Mbps) : 6 12 24
+         Altre velocità (Mbps) : 9 18 36 48 54
+
+SSID 3 : Neighbour-B
+    Tipo di rete            : Infrastruttura
+    Autenticazione          : Aperta
+    Crittografia            : Nessuna
+    BSSID 1                 : 02:00:00:00:03:01
+         Segnale            : 25%
+         Tipo frequenza radio : 802.11ac
+         Canale             : 149
+         Velocità di base (Mbps) : 6 12 24
+         Altre velocità (Mbps) : 9 18 36 48 54

@@ -1,0 +1,26 @@
+
+W systemie jest 1 interfejs:
+
+    Nazwa                  : Wi-Fi
+    Opis                   : Example Wireless Adapter 9000
+    GUID                   : 00000000-0000-4000-8000-000000000001
+    Adres fizyczny         : 02:00:00:00:00:aa
+    Typ interfejsu         : Podstawowy
+    Stan                   : połączono
+    SSID                   : ExampleNet
+    AP BSSID               : 02:00:00:00:01:01
+    Pasmo                  : 5 GHz
+    Kanał                  : 36
+    Typ sieci              : Infrastruktura
+    Typ radia              : 802.11ax
+    Uwierzytelnianie       : WPA2-Personal
+    Szyfrowanie            : CCMP
+    Tryb połączenia        : Połącz automatycznie
+    Szybkość odbierania (Mb/s) : 866.7
+    Szybkość wysyłania (Mb/s) : 433
+    Sygnał                 : 82%
+    Profil                 : ExampleNet
+    QoS MSCS Configured    : 0
+    QoS Map Configured     : 0
+
+    Stan sieci hostowanej  : Niedostępne

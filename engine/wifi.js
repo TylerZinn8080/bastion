@@ -1,11 +1,14 @@
 'use strict';
 
 // Wi-Fi link info and neighbourhood survey.
-// Windows: netsh wlan (labels may be localized, so parsing is label-variant and value-shape tolerant).
+// Windows: netsh wlan, parsed by wifi-netsh.js (multilingual labels plus language-independent structure).
 // macOS: system_profiler SPAirPortDataType -json, with ipconfig getsummary as an SSID fallback.
 // Every exported function resolves with data and never throws.
 
 const { execFile } = require('node:child_process');
+const { decodeConsole, oemCodePage, knownOemCodePage } = require('./codepage');
+const { bandFromChannel, isNomap, signalReading, pctToRssi, rssiToPct, num, normMac } = require('./wifi-values');
+const netsh = require('./wifi-netsh');
 
 const DEFAULT_TIMEOUT = 8000;
 const LOCATION_SETTINGS_URI = 'ms-settings:privacy-location';
@@ -17,45 +20,19 @@ const LOCATION_HINT_WIN =
   'then try again. Settings URI: ' + LOCATION_SETTINGS_URI;
 
 // macOS 14.4+ redacts SSIDs until the app itself has asked for and been granted Location access.
-// Bastion only appears in Location Services after it has made that request once.
+// Bastion only appears in Location Services after it has made that request once: the
+// "Allow Location access" button in the Speed & Wi-Fi view makes it (electron/location.js).
 const LOCATION_HINT_MAC =
   'macOS hides Wi-Fi network names from apps without Location access, so the name is unknown. ' +
-  'If Bastion is listed under System Settings > Privacy & Security > Location Services, turn it on; ' +
-  'if it is not listed, macOS has not been asked yet and there is no switch to turn on. ' +
+  'Use "Allow Location access" in Speed & Wi-Fi to let macOS ask you. If you already said no, ' +
+  'turn Bastion on under System Settings > Privacy & Security > Location Services (it is listed there only after that first request). ' +
   'Channel, signal and speed readings are still real.';
 
 // ---------- process helpers ----------
 
-// Picks the most plausible decoding of console output: UTF-8 when valid,
-// otherwise the OEM (cp866) or ANSI (cp1251) Cyrillic codepage, whichever reads like real text.
-function decodeOutput(buf) {
-  if (!buf || !buf.length) return '';
-  if (typeof buf === 'string') return buf;
-  try {
-    return new TextDecoder('utf-8', { fatal: true }).decode(buf);
-  } catch {
-    // not UTF-8, fall through
-  }
-  const candidates = [];
-  for (const enc of ['ibm866', 'windows-1251', 'latin1']) {
-    try {
-      candidates.push(new TextDecoder(enc).decode(buf));
-    } catch {
-      // encoding not available in this runtime
-    }
-  }
-  if (!candidates.length) return buf.toString('latin1');
-  const common = /[оеаинтсрвлкмдпуяыгзбчйхжшюцщэфъё]/g;
-  let best = candidates[0];
-  let bestScore = -1;
-  for (const text of candidates) {
-    const score = (text.match(common) || []).length;
-    if (score > bestScore) {
-      best = text;
-      bestScore = score;
-    }
-  }
-  return best;
+// Console output: UTF-8 when valid, otherwise the Windows OEM code page (see codepage.js).
+function decodeOutput(buf, oemCp = knownOemCodePage()) {
+  return decodeConsole(buf, oemCp);
 }
 
 function run(cmd, args, timeout = DEFAULT_TIMEOUT) {
@@ -65,11 +42,12 @@ function run(cmd, args, timeout = DEFAULT_TIMEOUT) {
         cmd,
         args,
         { timeout, windowsHide: true, encoding: 'buffer', maxBuffer: 8 * 1024 * 1024 },
-        (err, stdout, stderr) => {
+        async (err, stdout, stderr) => {
+          const cp = process.platform === 'win32' ? await oemCodePage() : null;
           resolve({
             ok: !err,
-            out: decodeOutput(stdout),
-            err: decodeOutput(stderr),
+            out: decodeOutput(stdout, cp),
+            err: decodeOutput(stderr, cp),
             code: err ? (err.code != null ? err.code : null) : 0,
             message: err ? String(err.message || err) : '',
             timedOut: Boolean(err && err.killed),
@@ -86,61 +64,7 @@ const delay = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // ---------- shared helpers ----------
 
-function bandFromChannel(channel) {
-  if (!Number.isFinite(channel)) return null;
-  if (channel >= 1 && channel <= 14) return '2.4';
-  if (channel >= 32 && channel <= 177) return '5';
-  return null;
-}
-
-// Parses a band string such as "5 GHz", "2,4 ГГц", "6GHz".
-function bandFromText(text) {
-  if (!text) return null;
-  const m = String(text).match(/(2[.,]4|5|6)\s*(?:g|г)/i);
-  if (!m) return null;
-  return m[1].replace(',', '.');
-}
-
-function isNomap(ssid) {
-  if (ssid == null) return null;
-  const s = String(ssid).toLowerCase();
-  return s.endsWith('_nomap') || s.includes('_optout');
-}
-
-// Rule 4: a dBm value derived from a percentage is an estimate, never a measurement.
-// Returns { rssi, rssiSource } for a reported dBm (measured) or a percentage (estimated).
-function signalReading(dbm, pct) {
-  if (Number.isFinite(dbm) && dbm < 0) return { rssi: dbm, rssiSource: 'measured' };
-  const est = pctToRssi(pct);
-  return est == null ? { rssi: null, rssiSource: null } : { rssi: est, rssiSource: 'estimated' };
-}
-
-function pctToRssi(pct) {
-  if (!Number.isFinite(pct)) return null;
-  return Math.round(pct / 2 - 100);
-}
-
-function rssiToPct(rssi) {
-  if (!Number.isFinite(rssi)) return null;
-  return Math.max(0, Math.min(100, Math.round((rssi + 100) * 2)));
-}
-
-function num(text) {
-  if (text == null) return null;
-  const m = String(text).replace(',', '.').match(/-?\d+(?:\.\d+)?/);
-  return m ? Number(m[0]) : null;
-}
-
-function normMac(text) {
-  if (!text) return null;
-  const m = String(text).match(/([0-9a-f]{1,2}[:-]){5}[0-9a-f]{1,2}/i);
-  if (!m) return null;
-  return m[0]
-    .split(/[:-]/)
-    .map((p) => p.padStart(2, '0'))
-    .join(':')
-    .toLowerCase();
-}
+// Value helpers (bands, signal, MAC, numbers) live in wifi-values.js.
 
 // The settings URI is decisive. Keywords only count when the output carries no Wi-Fi data at all,
 // so an SSID that happens to contain "location" is not mistaken for the privacy error.
@@ -183,108 +107,14 @@ function emptySurvey(supported, errors, current) {
 
 // ---------- Windows (netsh) ----------
 
-// Label variants (English and Russian). Matched against the lower-cased label with trailing
-// unit hints removed. Unknown languages fall back to value-shape detection below.
-const WIN_LABELS = {
-  name: [/^name$/, /^имя$/],
-  state: [/^state$/, /^состояние$/],
-  ssid: [/^ssid$/],
-  bssid: [/^(ap )?bssid$/],
-  mac: [/physical address/, /физический адрес/],
-  band: [/^band$/, /^диапазон$/],
-  channel: [/^channel$/, /^канал$/],
-  radio: [/^radio type$/, /^тип радио$/],
-  auth: [/^authentication$/, /^проверка подлинности$/],
-  cipher: [/^cipher$/, /^шифр$/, /^encryption$/, /^шифрование$/],
-  rx: [/receive rate/, /скорость при[её]ма/],
-  tx: [/transmit rate/, /скорость передачи/],
-  signal: [/^signal$/, /^сигнал$/],
-  rssi: [/^rssi$/],
-};
-
-function classifyLabel(label) {
-  const l = label.toLowerCase().replace(/\s+/g, ' ').trim();
-  for (const [key, patterns] of Object.entries(WIN_LABELS)) {
-    if (patterns.some((p) => p.test(l))) return key;
-  }
-  return null;
-}
-
-// Splits "    Label      : value" at the first colon (MAC addresses in values keep their colons).
-function splitLine(line) {
-  const m = line.match(/^(\s*)([^:]+?)\s*:\s?(.*)$/);
-  if (!m) return null;
-  return { indent: m[1].length, label: m[2].trim(), value: m[3].trim() };
-}
-
-function parseWinInterfaces(text) {
-  const blocks = [];
-  let cur = null;
-  for (const raw of text.split(/\r?\n/)) {
-    const kv = splitLine(raw);
-    if (!kv) continue;
-    const key = classifyLabel(kv.label);
-    // A new interface block starts at its Name line (or at the first field if names are unrecognized).
-    if (key === 'name' || !cur) {
-      cur = { fields: {}, values: [] };
-      blocks.push(cur);
-    }
-    cur.values.push(kv.value);
-    if (key && cur.fields[key] == null) cur.fields[key] = kv.value;
-  }
-  // Value-shape fallbacks for unrecognized languages.
-  for (const b of blocks) {
-    if (b.fields.signal == null) {
-      const v = b.values.find((x) => /^\d{1,3}\s*%$/.test(x));
-      if (v) b.fields.signal = v;
-    }
-    if (b.fields.band == null) {
-      const v = b.values.find((x) => /^(2[.,]4|5|6)\s*\S*hz$/i.test(x) || /^(2[.,]4|5|6)\s*ггц$/i.test(x));
-      if (v) b.fields.band = v;
-    }
-    if (b.fields.bssid == null) {
-      const macs = b.values.map(normMac).filter(Boolean);
-      // First MAC is the adapter's own address; the second one, if any, is the access point.
-      if (macs.length >= 2) b.fields.bssid = macs[1];
-    }
-  }
-  return blocks;
-}
-
-function infoFromWinBlock(f) {
-  const errors = [];
-  const ssid = f.ssid != null && f.ssid !== '' ? f.ssid : null;
-  const channel = num(f.channel);
-  const signalPct = num(f.signal);
-  // netsh reports a percentage; only some builds also print a real "Rssi" line in dBm.
-  const sig = signalReading(num(f.rssi), signalPct);
-  const band = bandFromText(f.band) || bandFromChannel(channel);
-  const security = f.auth ? (f.cipher ? `${f.auth} (${f.cipher})` : f.auth) : null;
-  if (!ssid) errors.push('This computer is not connected to a Wi-Fi network right now.');
-  return {
-    supported: true,
-    ssid,
-    bssid: normMac(f.bssid),
-    band: ssid ? band : null,
-    channel: ssid ? channel : null,
-    widthMHz: null, // netsh does not report channel width
-    rssi: ssid ? sig.rssi : null,
-    rssiSource: ssid ? sig.rssiSource : null,
-    signalPct: ssid ? signalPct : null,
-    rxMbps: ssid ? num(f.rx) : null,
-    txMbps: ssid ? num(f.tx) : null,
-    security: ssid ? security : null,
-    nomap: isNomap(ssid),
-    errors,
-  };
-}
-
 function winCommandProblem(res) {
   const text = `${res.out}\n${res.err}\n${res.message}`;
   if (looksLikeLocationError(text)) {
     return { supported: false, errors: ['Wi-Fi details are blocked by Windows location privacy. ' + LOCATION_HINT_WIN] };
   }
-  if (/wlansvc|autoconfig|служба автонастройки|автонастройки wlan/i.test(text) && /not running|не запущен/i.test(text)) {
+  // "wlansvc" (the service name) is printed in every language; the message around it is translated.
+  const hasData = /^\s*SSID\b/im.test(res.out) || /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i.test(res.out);
+  if (!hasData && (/wlansvc/i.test(text) || (/autoconfig|автонастройки wlan/i.test(text) && /not running|не запущен/i.test(text)))) {
     return { supported: false, errors: ['The Windows WLAN AutoConfig service is not running, so Wi-Fi details are unavailable.'] };
   }
   if (/no wireless interface|нет беспроводн/i.test(text)) {
@@ -301,66 +131,9 @@ async function wifiInfoWin() {
   const res = await run('netsh', ['wlan', 'show', 'interfaces']);
   const problem = winCommandProblem(res);
   if (problem) return emptyInfo(problem.supported, problem.errors);
-  const blocks = parseWinInterfaces(res.out).filter((b) => Object.keys(b.fields).length > 2);
-  if (!blocks.length) {
-    return emptyInfo(false, ['Could not read Wi-Fi details from netsh output.']);
-  }
-  const connected = blocks.find((b) => b.fields.ssid) || blocks[0];
-  return infoFromWinBlock(connected.fields);
-}
-
-function parseWinNetworks(text) {
-  const networks = [];
-  let ssid = null;
-  let auth = null;
-  let ap = null;
-  const flush = () => {
-    if (ap && ap.bssid) networks.push(ap);
-    ap = null;
-  };
-  for (const raw of text.split(/\r?\n/)) {
-    const ssidHead = raw.match(/^SSID\s+\d+\s*:\s?(.*)$/i);
-    if (ssidHead) {
-      flush();
-      ssid = ssidHead[1].trim();
-      auth = null;
-      continue;
-    }
-    const bssidHead = raw.match(/^\s+BSSID\s+\d+\s*:\s*(.+)$/i);
-    if (bssidHead) {
-      flush();
-      ap = { ssid: ssid || '', bssid: normMac(bssidHead[1]), auth, signal: null, band: null, channel: null };
-      continue;
-    }
-    const kv = splitLine(raw);
-    if (!kv) continue;
-    const key = classifyLabel(kv.label);
-    if (!ap) {
-      if (key === 'auth') auth = kv.value;
-      continue;
-    }
-    if (key === 'signal' || (ap.signal == null && /^\d{1,3}\s*%$/.test(kv.value))) {
-      if (ap.signal == null) ap.signal = num(kv.value);
-    } else if (key === 'band') {
-      ap.band = bandFromText(kv.value);
-    } else if (key === 'channel') {
-      ap.channel = num(kv.value);
-    } else if (ap.band == null && /^(2[.,]4|5|6)\s*(\S*hz|ггц)$/i.test(kv.value)) {
-      ap.band = bandFromText(kv.value);
-    }
-  }
-  flush();
-  return networks
-    .filter((n) => Number.isFinite(n.channel) && n.channel > 0)
-    .map((n) => ({
-      ssid: n.ssid,
-      bssid: n.bssid,
-      channel: n.channel,
-      band: n.band || bandFromChannel(n.channel) || 'unknown',
-      signalPct: n.signal,
-      ...signalReading(null, n.signal),
-      widthMHz: null,
-    }));
+  const parsed = netsh.interfaceInfo(res.out);
+  if (parsed.error) return emptyInfo(false, [parsed.error]);
+  return parsed.info;
 }
 
 // Asks Windows to rescan via wlanapi WlanScan (no admin needed). netsh only reads the scan cache,
@@ -418,13 +191,16 @@ function winScanProblem(rc) {
 async function readWinNetworks() {
   const res = await run('netsh', ['wlan', 'show', 'networks', 'mode=bssid']);
   const problem = winCommandProblem(res);
-  return { problem, networks: problem ? [] : parseWinNetworks(res.out) };
+  if (problem) return { problem, networks: [], skipped: 0 };
+  const { networks, skipped } = netsh.parseWinNetworksDetailed(res.out);
+  return { problem: null, networks, skipped };
 }
 
 async function surveyWin() {
   const first = await readWinNetworks();
   if (first.problem) return { networks: [], supported: first.problem.supported, errors: first.problem.errors };
   let networks = first.networks;
+  let skipped = first.skipped;
   let scan = { ok: true, rc: null };
   if (networks.length < 2) {
     // Cache is empty or mid-refresh: request a fresh scan and poll until the list settles (max ~6 s).
@@ -434,12 +210,17 @@ async function surveyWin() {
       await delay(1000);
       const next = await readWinNetworks();
       if (next.problem) break;
-      if (next.networks.length >= networks.length) networks = next.networks;
+      if (next.networks.length >= networks.length) {
+        networks = next.networks;
+        skipped = next.skipped;
+      }
       if (networks.length > 0 && networks.length === prev) break;
       prev = networks.length;
     }
   }
   const errors = [];
+  const note = netsh.skippedNote(skipped);
+  if (note) errors.push(note);
   if (!networks.length && scan.rc != null) {
     errors.push(winScanProblem(scan.rc));
   }
@@ -830,5 +611,5 @@ module.exports = {
   wifiInfo,
   wifiSurvey,
   // exported for tests
-  _internal: { signalReading, infoFromWinBlock, pctToRssi, parseWinInterfaces, parseWinNetworks, parseMacChannel, parseMacSignal, occupied5, recommend, decodeOutput, siblingBssid, winScanProblem },
+  _internal: { signalReading, infoFromWinBlock: netsh.infoFromWinBlock, pctToRssi, parseWinInterfaces: netsh.parseWinInterfaces, parseWinNetworks: netsh.parseWinNetworks, parseMacChannel, parseMacSignal, occupied5, recommend, decodeOutput, siblingBssid, winScanProblem },
 };

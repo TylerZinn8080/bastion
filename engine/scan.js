@@ -3,7 +3,7 @@
 const { isWin, isMac, errMsg } = require('./util');
 const { defaultRoute, wifiAdapter } = require('./system');
 const { devices } = require('./devices');
-const { probeGateway } = require('./ports');
+const { probeGateway, probeAdminHttp } = require('./ports');
 const { upnpStatus } = require('./upnp');
 const { dnsStatus } = require('./dns');
 
@@ -303,28 +303,48 @@ function checkSsh(ctx) {
     });
 }
 
+const HTTP_ADMIN_FIX = (gw) => ({
+  label: 'Use the admin page only over HTTPS',
+  steps: [
+    ROUTER_LOGIN_STEP(gw).replace('http://', 'https://'),
+    'If the router has an option such as "HTTPS only" or "Redirect HTTP to HTTPS" for management, turn it on and save.',
+    'Until then, type https:// in front of the router address yourself, and never sign in over http:// with guests on your Wi-Fi.',
+  ],
+  open: 'router-admin',
+});
+
 function checkWebAdmin(ctx) {
-  const { gw, ports } = ctx;
+  const { gw, ports, adminHttp } = ctx;
   if (!gw || !ports) return check('web-admin-http', 'unknown', 'medium', 'The router address is unknown, so the admin page could not be tested.');
   if (routerSilent(ports)) return check('web-admin-http', 'unknown', 'medium', SILENT_EVIDENCE(gw));
   const http = ports.results[80] === 'open';
   const https = ports.results[443] === 'open';
-  if (http && !https) {
-    return check('web-admin-http', 'warn', 'medium',
-      `The router admin page answers on http://${gw}/ (TCP 80) and not on HTTPS (TCP 443), so the admin password crosses your network unencrypted.`,
-      {
-        label: 'Use the admin page only over a wired or trusted connection',
-        steps: [
-          ROUTER_LOGIN_STEP(gw),
-          'If the router has an option for HTTPS management, turn it on and use https:// from now on.',
-          'Otherwise change router settings only from a computer you trust, and never with guests on your Wi-Fi.',
-        ],
-        open: 'router-admin',
-      },
-      'Router admin page is not encrypted');
+  if (!http) {
+    if (https) return check('web-admin-http', 'ok', 'medium', `The router admin page answers only over HTTPS (TCP ${gw}:443); plain HTTP (TCP 80) is closed.`, null, 'Router admin page uses HTTPS only');
+    return check('web-admin-http', 'ok', 'medium', `No admin page answers on TCP ${gw}:80 or 443.`, null, 'No plain-HTTP admin page found');
   }
-  if (https) return check('web-admin-http', 'ok', 'medium', `The router admin page answers over HTTPS (TCP ${gw}:443).`, null, 'Router admin page supports HTTPS');
-  return check('web-admin-http', 'ok', 'medium', `No admin page answers on TCP ${gw}:80 or 443.`, null, 'No plain-HTTP admin page found');
+  const kind = adminHttp && adminHttp.kind;
+  if (kind === 'https-redirect') {
+    return check('web-admin-http', 'ok', 'medium', `http://${gw}/ sends the browser straight to an https:// address, so the admin password is not typed over plain HTTP.`, null, 'Router admin page redirects to HTTPS');
+  }
+  const httpsNote = https ? ` HTTPS (TCP 443) also answers, but http://${gw}/ does not send you there.` : ' HTTPS (TCP 443) does not answer.';
+  if (kind === 'login' || kind === 'basic-auth' || (kind === 'page' && !https)) {
+    const what = kind === 'login' ? 'shows a password field' : kind === 'basic-auth' ? 'asks for a password (HTTP authentication)' : 'serves a page';
+    return check('web-admin-http', 'warn', 'medium',
+      `http://${gw}/ ${what} over plain HTTP, so a password typed there crosses your network unencrypted.${httpsNote}`,
+      HTTP_ADMIN_FIX(gw), 'Router admin page works over plain HTTP');
+  }
+  if (!https) {
+    return check('web-admin-http', 'warn', 'medium',
+      `The router answers on http://${gw}/ (TCP 80) and not on HTTPS (TCP 443), so the admin password crosses your network unencrypted.`,
+      HTTP_ADMIN_FIX(gw), 'Router admin page is not encrypted');
+  }
+  const detail = kind === 'page'
+    ? 'it serves a page without a visible password field (the login form may be built by a script)'
+    : 'its answer could not be read';
+  return check('web-admin-http', 'unknown', 'medium',
+    `Both http://${gw}/ (TCP 80) and HTTPS (TCP 443) answer. Bastion could not tell whether the plain-HTTP page is a login page: ${detail}. Bastion never signs in to find out.`,
+    null, 'Router admin page encryption not verified');
 }
 
 function checkLocationMap(ctx) {
@@ -433,7 +453,7 @@ const RUNNERS = {
   wps: { needs: [], run: checkWps },
   telnet: { needs: ['ports'], run: checkTelnet },
   ssh: { needs: ['ports'], run: checkSsh },
-  'web-admin-http': { needs: ['ports'], run: checkWebAdmin },
+  'web-admin-http': { needs: ['ports', 'adminHttp'], run: checkWebAdmin },
   'location-map': { needs: ['wifi'], run: checkLocationMap },
   'mac-privacy': { needs: ['wifiAdapter'], run: checkMacPrivacy },
   'wifi-security': { needs: ['wifi'], run: checkWifiSecurity },
@@ -479,6 +499,9 @@ async function scan(onProgress) {
     wifiAdapter: take('Wi-Fi adapter lookup', wifiAdapter()),
     devices: take('Device discovery', devices()),
   };
+  // Only fetch the admin landing page when TCP 80 is open on the router.
+  sources.adminHttp = sources.ports.then((p) =>
+    p && p.results && p.results[80] === 'open' ? take('Admin page check', probeAdminHttp(gw)) : null);
 
   const checks = [];
   const total = CHECKS.length;
@@ -519,4 +542,4 @@ async function scan(onProgress) {
   };
 }
 
-module.exports = { scan, CHECKS, scoreOf, WEIGHTS, _internal: { checkUpnp, checkDns, checkMacPrivacy, checkUnknownDevices, failedCheck } };
+module.exports = { scan, CHECKS, scoreOf, WEIGHTS, _internal: { checkWebAdmin, checkUpnp, checkDns, checkMacPrivacy, checkUnknownDevices, failedCheck } };

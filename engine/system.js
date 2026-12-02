@@ -81,7 +81,7 @@ async function winRoute(errors) {
   let best = null;
   for (const line of res.stdout.split(/\r?\n/)) {
     const m = /^\s*0\.0\.0\.0\s+0\.0\.0\.0\s+(\d+\.\d+\.\d+\.\d+)\s+(\d+\.\d+\.\d+\.\d+)\s+(\d+)/.exec(line);
-    if (m && (!best || Number(m[3]) < best.metric)) best = { gateway: m[1], ip: m[2], metric: Number(m[3]) };
+    if (m && isIPv4(m[1]) && m[1] !== '0.0.0.0' && isIPv4(m[2]) && (!best || Number(m[3]) < best.metric)) best = { gateway: m[1], ip: m[2], metric: Number(m[3]) };
   }
   if (!best) return null;
   const n = ifaceFromNode((_name, a) => a.address === best.ip);
@@ -92,7 +92,8 @@ async function winRoute(errors) {
     ip: best.ip,
     prefix: n && n.prefix ? n.prefix : null,
     mac: n ? n.mac : null,
-    wifi: n ? /wi-?fi|wlan|wireless|беспровод/i.test(n.iface) : null,
+    // Adapter names are localized and user-editable: a match means Wi-Fi, no match means unknown (null), not "wired".
+    wifi: n && /wi-?fi|wlan|wireless|беспровод|drahtlos|sans fil|inalámbric|senza fili|sem fio|draadloos|bezprzewod|kablosuz|ワイヤレス|無線|无线|무선/i.test(n.iface) ? true : null,
     guid: null,
   };
 }

@@ -25,6 +25,32 @@ function notReadyText(id, info) {
   if (!c.installed) return p.via + ' is not installed on this computer. Settings shows how to install it.';
   return p.via + ' is not signed in. Run `' + p.login + '` in a terminal, then try again.';
 }
+// One-time disclosure before a subscription CLI answers for the first time (version 1;
+// agents/index.js CLI_CONSENT_VERSION). The main process refuses CLI runs until "Continue"
+// was recorded, so this sheet is the explanation, not the lock.
+function cliDisclosure(id, platform) {
+  const win = platform === 'win32';
+  const home = (...parts) => (win ? '%USERPROFILE%\\' + parts.join('\\') : '~/' + parts.join('/'));
+  if (id === 'claude-cli') {
+    return {
+      title: 'Before Claude Code answers',
+      paras: [
+        'Bastion sends Claude Code your question and a summary of the scan. Device names, addresses and network names are removed first.',
+        'Claude Code runs under your own Claude account. Bastion turns off your CLAUDE.md, rules, memory, skills and plugins for these runs. Claude Code still adds a few details of its own: your OS version, the folder it runs in (a temporary folder' + (win ? ', whose path includes your account name on Windows' : '') + '), and any instructions your organisation\'s admin installed. Older versions of Claude Code may also attach ' + home('.claude', 'CLAUDE.md') + '.',
+        'Bastion can\'t see or filter what Claude Code adds. If that matters to you, use an API key instead.',
+      ],
+    };
+  }
+  return {
+    title: 'Before Codex answers',
+    paras: [
+      'Bastion sends Codex your question and a summary of the scan. Device names, addresses and network names are removed first.',
+      'Codex runs under your own ChatGPT account and also attaches your global instructions file, ' + home('.codex', 'AGENTS.md') + ' (or AGENTS.override.md), if you have one, along with details such as your OS and the folder it runs in' + (win ? ' (a temporary folder whose path includes your account name)' : ' (a temporary folder)') + '.',
+      'Bastion can\'t see or filter what Codex adds. If that matters to you, use an API key instead.',
+    ],
+  };
+}
+
 const QUICK = ['What should I fix first?', 'Is anything on my network suspicious?', 'Why is my Wi-Fi slow?'];
 
 function esc(s) {
@@ -433,6 +459,18 @@ export function mount(el, ctx) {
           <button class="ag-link" type="button" data-clear>Clear this conversation</button>
         </aside>
       </div>
+
+      <dialog class="ag-sheet nv-glass" data-consent aria-labelledby="ag-consent-title" aria-describedby="ag-consent-body">
+        <form method="dialog" class="ag-sheet-in">
+          <h2 id="ag-consent-title" data-consent-title></h2>
+          <div id="ag-consent-body" class="ag-sheet-body" data-consent-body></div>
+          <p class="ag-sheet-err" role="alert" data-consent-err hidden></p>
+          <div class="ag-sheet-actions">
+            <button class="btn" type="button" data-consent-api>Use an API key instead</button>
+            <button class="btn btn--primary" type="button" data-consent-ok>Continue</button>
+          </div>
+        </form>
+      </dialog>
     </section>`;
 
   const $ = (sel) => el.querySelector(sel);
@@ -568,6 +606,76 @@ export function mount(el, ctx) {
     renderWatch();
   }
 
+  // ---------- subscription disclosure ----------
+  const sheet = $('[data-consent]');
+  let sheetFor = null;
+  function needsConsent(id) {
+    if (!isCliId(id)) return false;
+    const info = providerInfo(store, id);
+    // Only a usable CLI asks; until providers() answered there is nothing to show.
+    return !!(info && info.hasKey && info.cli && info.cli.acknowledged !== true);
+  }
+  function openConsent(id) {
+    if (!alive || !sheet || sheet.open) return;
+    const d = cliDisclosure(id, api.platform);
+    sheetFor = id;
+    $('[data-consent-title]').textContent = d.title;
+    $('[data-consent-body]').innerHTML = d.paras.map((t) => `<p>${esc(t)}</p>`).join('');
+    const err = $('[data-consent-err]');
+    err.hidden = true;
+    err.textContent = '';
+    try { sheet.showModal(); } catch { sheet.setAttribute('open', ''); }
+    $('[data-consent-ok]').focus();
+  }
+  function closeConsent() {
+    sheetFor = null;
+    if (sheet.open) sheet.close();
+  }
+  // Returns true when the provider may be asked now; otherwise shows the sheet.
+  function consentOk(id) {
+    if (!needsConsent(id)) return true;
+    openConsent(id);
+    return false;
+  }
+  $('[data-consent-ok]').addEventListener('click', async () => {
+    const id = sheetFor;
+    if (!id) return;
+    const btn = $('[data-consent-ok]');
+    btn.disabled = true;
+    try {
+      const r = await api.agents.acknowledgeCli(id);
+      if (!alive) return;
+      if (!r || !r.ok) {
+        const err = $('[data-consent-err]');
+        err.textContent = (r && r.error) || 'Bastion could not save your choice. Try again.';
+        err.hidden = false;
+        return;
+      }
+      const list = store.get('providers');
+      if (Array.isArray(list)) {
+        store.set('providers', list.map((p) => (p && p.id === id && p.cli ? { ...p, cli: { ...p.cli, acknowledged: true } } : p)));
+      }
+      closeConsent();
+      input.focus();
+    } catch (err) {
+      if (!alive) return;
+      const e = $('[data-consent-err]');
+      e.textContent = errText(err);
+      e.hidden = false;
+    } finally {
+      btn.disabled = false;
+    }
+  });
+  // "Use an API key instead": switch to an API provider that has a key, else open Settings.
+  $('[data-consent-api]').addEventListener('click', () => {
+    closeConsent();
+    const list = store.get('providers');
+    const withKey = PROVIDERS.find((p) => p.kind !== 'cli' && Array.isArray(list) && list.some((x) => x && x.id === p.id && x.hasKey));
+    if (withKey) selectProvider(withKey.id);
+    else ctx.navigate('settings');
+  });
+  sheet.addEventListener('close', () => { sheetFor = null; });
+
   // ---------- events ----------
   // The glow kit's segment switches tabs by click and by Arrow/Home/End (emitting `change`);
   // both paths land here so the highlighted tab is always the provider that gets asked.
@@ -583,8 +691,13 @@ export function mount(el, ctx) {
     timers.add(t);
     if (changed) renderAll();
   }
+  // A person picking a subscription tab sees the disclosure the first time.
+  function pickProvider(id) {
+    selectProvider(id);
+    if (id === selected) consentOk(id);
+  }
   el.querySelectorAll('[data-provider]').forEach((b) => {
-    b.addEventListener('click', () => selectProvider(b.dataset.provider));
+    b.addEventListener('click', () => pickProvider(b.dataset.provider));
   });
 
   // Subscription tabs show only when their CLI is installed; ready ones go first, then the
@@ -622,7 +735,7 @@ export function mount(el, ctx) {
   }
   $('[role="tablist"]').addEventListener('change', (e) => {
     const tab = e.detail && e.detail.tab;
-    if (tab && tab.dataset) selectProvider(tab.dataset.provider);
+    if (tab && tab.dataset) pickProvider(tab.dataset.provider);
   });
 
   $('[data-form]').addEventListener('submit', (e) => {
@@ -635,13 +748,14 @@ export function mount(el, ctx) {
     }
     const q = input.value.trim();
     if (!q) return;
+    if (!consentOk(selected)) return; // the typed question stays in the field
     input.value = '';
     ask(ctx, selected, q);
   });
 
   el.addEventListener('click', (e) => {
     const chip = e.target.closest('[data-q]');
-    if (chip) { ask(ctx, selected, chip.dataset.q); return; }
+    if (chip) { if (consentOk(selected)) ask(ctx, selected, chip.dataset.q); return; }
     if (e.target.closest('[data-go-settings]')) { ctx.navigate('settings'); return; }
     if (e.target.closest('[data-retry-providers]')) { ensureProviders(); return; }
     if (e.target.closest('[data-clear]')) {
@@ -656,7 +770,9 @@ export function mount(el, ctx) {
     let next = !watch.on;
     if (next) {
       const info = providerInfo(store, selected);
-      if (!info || !info.hasKey) {
+      if (info && info.hasKey && !consentOk(selected)) {
+        next = false;
+      } else if (!info || !info.hasKey) {
         ctx.toast(isCliId(selected) ? notReadyText(selected, info) : 'Add a ' + meta(selected).name + ' key in Settings before turning on watch mode.', 'warn');
         next = false;
       } else {
@@ -709,6 +825,7 @@ export function mount(el, ctx) {
   return {
     unmount() {
       alive = false;
+      if (sheet && sheet.open) sheet.close();
       if (glowCleanup) glowCleanup();
       listeners.delete(onChange);
       clearInterval(tick);

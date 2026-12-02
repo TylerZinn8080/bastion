@@ -8,6 +8,8 @@ const { session, systemPreferences } = require('electron');
 
 // Bastion's own page check is shared with every IPC handler (electron/guard.js).
 const { isOwnPage, isTrustedSender } = require('./guard');
+// Geolocation is granted only after the user's "Allow Location access" click (electron/location.js).
+const location = require('./location');
 
 function urlOf(webContents, details) {
   if (details && typeof details.requestingUrl === 'string' && details.requestingUrl) return details.requestingUrl;
@@ -23,6 +25,10 @@ function setupPermissions(ses = session.defaultSession) {
       callback(own && types.length > 0 && types.every((t) => t === 'audio'));
       return;
     }
+    if (location.isGeolocationPermission(permission)) {
+      callback(location.allowGeolocation({ own: own && location.isMainFrameRequest(details), armed: location.gate.isArmed(), platform: process.platform }));
+      return;
+    }
     // Everything else keeps Electron's default (granted), but only for Bastion's own page.
     callback(own);
   });
@@ -30,6 +36,9 @@ function setupPermissions(ses = session.defaultSession) {
     if (permission === 'media') {
       const type = details && details.mediaType;
       return type !== 'video' && isOwnPage(urlOf(webContents, details));
+    }
+    if (location.isGeolocationPermission(permission)) {
+      return location.allowGeolocation({ own: isOwnPage(urlOf(webContents, details)) && location.isMainFrameRequest(details), armed: location.gate.isArmed(), platform: process.platform });
     }
     return isOwnPage(urlOf(webContents, details)) || requestingOrigin === 'file:///' || requestingOrigin === 'file://';
   });

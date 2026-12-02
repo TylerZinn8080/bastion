@@ -191,13 +191,15 @@ function fmtMbps(v) {
 
 function wireProgressEvents() {
   api.network.onScanProgress((p) => {
-    if (!p) return;
+    // A progress event can arrive after the scan result (separate IPC messages); without a scan in
+    // flight it would flip scanProgress back to running and leave every view stuck on "Scanning".
+    if (!p || !scanPromise) return;
     const prev = store.get('scanProgress') || {};
     const seen = { ...(prev.seen || {}), [p.id]: p.status || 'checking' };
     store.set('scanProgress', { ...prev, ...p, running: true, seen });
   });
   api.speed.onProgress((p) => {
-    if (!p) return;
+    if (!p || !speedPromise) return;
     const prev = store.get('speedProgress') || {};
     const next = { ...prev, ...p, running: p.phase !== 'done' ? true : prev.running };
     if (p.phase === 'download' && typeof p.mbps === 'number') next.downMbps = p.mbps;

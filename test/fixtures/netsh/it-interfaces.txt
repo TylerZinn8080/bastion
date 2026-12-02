@@ -1,0 +1,22 @@
+
+Interfacce presenti nel sistema: 1:
+
+    Nome                   : Wi-Fi
+    Descrizione            : Example Wireless Adapter 9000
+    GUID                   : 00000000-0000-4000-8000-000000000001
+    Indirizzo fisico       : 02:00:00:00:00:aa
+    Stato                  : connessa
+    SSID                   : ExampleNet
+    BSSID                  : 02:00:00:00:01:01
+    Tipo di rete           : Infrastruttura
+    Tipo frequenza radio   : 802.11ax
+    Autenticazione         : WPA2-Personal
+    Crittografia           : CCMP
+    Modalità connessione   : Profilo
+    Canale                 : 36
+    Velocità ricezione (Mbps) : 866.7
+    Velocità trasmissione (Mbps) : 433
+    Segnale                : 82%
+    Profilo                : ExampleNet
+
+    Stato rete ospitata    : Non disponibile

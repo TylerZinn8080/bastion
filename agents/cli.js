@@ -9,7 +9,8 @@
 // - The question and snapshot go to the CLI on stdin, never in argv. argv holds
 //   only fixed flags, a validated model id and paths Bastion created itself.
 // - Every tool the CLI has is switched off or denied, and the run happens in an
-//   empty directory under userData, so the model can only answer in text.
+//   empty directory under os.tmpdir() (no account name in the path on macOS and
+//   Linux, which the CLI sends along), so the model can only answer in text.
 // - execFile/spawn without a shell. A Windows .cmd shim is resolved to the
 //   script it launches; only when that fails is it run through cmd.exe, with
 //   every argument checked against cmd metacharacters first.
@@ -87,16 +88,36 @@ function init(userDataDir) {
   lockdownChecked.clear();
   // Leftovers from a crash or an older Bastion (shared `empty` / `prompts` dirs).
   for (const name of ['runs', 'empty', 'prompts']) rmQuiet(path.join(baseDir, name));
+  sweepStaleRuns();
   return { ok: true };
+}
+
+// Per-run folders live in os.tmpdir() (on macOS /var/folders/..., no account
+// name), because Claude Code and Codex send the working folder path to the
+// provider. mkdtemp makes it 0700 with a random name.
+const RUN_PREFIX = 'bastion-run-';
+const STALE_RUN_MS = 60 * 60 * 1000; // longer than any run (4 min deadline)
+
+// Leftovers of a crashed Bastion. Only old folders, so a second running Bastion keeps its own.
+function sweepStaleRuns() {
+  try {
+    const tmp = os.tmpdir();
+    for (const name of fs.readdirSync(tmp)) {
+      if (!name.startsWith(RUN_PREFIX)) continue;
+      const p = path.join(tmp, name);
+      try {
+        const st = fs.lstatSync(p);
+        if (st.isDirectory() && Date.now() - st.mtimeMs > STALE_RUN_MS) rmQuiet(p);
+      } catch { /* gone or not ours */ }
+    }
+  } catch { /* tmp not listable */ }
 }
 
 // A fresh, private directory per CLI run: `cwd` is the empty directory the CLI
 // runs in (nothing for a model to read), `dir` holds Bastion's own files for
 // that run (system prompt, settings). cleanup() removes both.
 function runDir() {
-  const runs = path.join(baseDir, 'runs');
-  fs.mkdirSync(runs, { recursive: true });
-  const dir = fs.mkdtempSync(path.join(runs, 'r-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), RUN_PREFIX));
   const cwd = path.join(dir, 'cwd');
   fs.mkdirSync(cwd);
   return { dir, cwd, cleanup: () => rmQuiet(dir) };
@@ -263,6 +284,11 @@ function childEnv(id, extra, source = process.env) {
   const key = Object.keys(env).find((k) => k.toUpperCase() === 'PATH') || 'PATH';
   env[key] = searchDirs().join(path.delimiter);
   env.NO_COLOR = '1';
+  // Claude Code: no auto-memory (~/.claude/projects/<dir>/memory) is read into
+  // the request or written afterwards. Checked on 2.1.318 against a local
+  // capture server: without it a MEMORY.md for the run folder was sent; with it,
+  // not. Older versions ignore an unknown variable.
+  if (id === 'claude-cli') env.CLAUDE_CODE_DISABLE_AUTO_MEMORY = '1';
   // Only set when launchPlan runs a .js shim with Electron's own binary.
   if (extra && extra.ELECTRON_RUN_AS_NODE) env.ELECTRON_RUN_AS_NODE = String(extra.ELECTRON_RUN_AS_NODE);
   return env;
@@ -425,7 +451,12 @@ async function detectIn(id, spec, exe, base, cwd) {
     // `auth` command: an older Claude Code would take "auth status" as a
     // prompt. Without it the answer stays unknown until the first request.
     const h = await run(id, exe, ['--help'], { cwd });
-    const hasAuth = h.code === 0 && /^\s+auth\b/m.test(stripAnsi(h.stdout));
+    const helpText = h.code === 0 ? stripAnsi(h.stdout) : '';
+    const hasAuth = /^\s+auth\b/m.test(helpText);
+    // --safe-mode (2.1.318+) turns off CLAUDE.md, skills, plugins, hooks and
+    // other customizations but keeps the login. Passed only when listed, so an
+    // older Claude Code does not fail on an unknown option.
+    out.safeMode = /^\s+--safe-mode(?![\w-])/m.test(helpText);
     const s = hasAuth ? await run(id, exe, ['auth', 'status'], { cwd }) : { code: null, stdout: '', stderr: '' };
     let json = null;
     try { json = JSON.parse(String(s.stdout || '').trim()); } catch { json = null; }
@@ -524,7 +555,7 @@ function explainFailure(id, r, detail) {
   if (r.errCode === 'ENOENT') return `${spec.product} isn't installed. Install it with: ${spec.install}`;
   if (r.error) return `Could not start ${spec.product}: ${scrub(r.error)}`;
   const text = `${detail || ''} ${r.stderr || ''} ${r.stdout || ''}`;
-  if (/not (logged|signed) in|please (log|sign) in|unauthori[sz]ed|\b401\b|invalid (api key|token|credentials)|authentication|login required|\/login/i.test(text)) {
+  if (/not (logged|signed) in|please (log|sign) in|unauthori[sz]ed|\b401\b|invalid (api key|token|credentials)|authentication|failed to authenticate|login required|\/login/i.test(text)) {
     return `${spec.product} is not signed in. Run \`${spec.login}\` in a terminal, then try again.`;
   }
   if (/usage limit|rate limit|quota|too many requests|\b429\b|limit reached|hit your limit/i.test(text)) {
@@ -537,44 +568,29 @@ function explainFailure(id, r, detail) {
   return msg ? `${spec.product} failed: ${msg}` : `${spec.product} exited with code ${r.code} and no answer.`;
 }
 
-async function askClaude(exe, { model, system, userText, signal }) {
-  const rd = runDir();
-  try {
-    return await askClaudeIn(exe, rd, { model, system, userText, signal });
-  } finally {
-    rd.cleanup();
-  }
-}
-
-async function askClaudeIn(exe, rd, { model, system, userText, signal }) {
-  const promptFile = path.join(rd.dir, 'system.txt');
-  const settingsFile = path.join(rd.dir, 'settings.json');
-  fs.writeFileSync(promptFile, system, 'utf8');
-  fs.writeFileSync(settingsFile, JSON.stringify({ disableAllHooks: true }), 'utf8');
-  // Flags per the Claude Code CLI reference (code.claude.com/docs/en/cli-reference).
-  // NOT YET RUN against a real Claude Code (it was not installed on the dev
-  // machine); verify this argv before shipping.
-  // - `--tools ""` removes every built-in tool; `--disallowedTools "*"` also
-  //   removes MCP tools; `--strict-mcp-config` with no --mcp-config loads no
-  //   MCP servers; `--permission-mode dontAsk` denies anything left that would
-  //   need approval. Belt and braces: any one of them alone keeps Bash, Edit,
-  //   WebFetch etc. away from the model.
-  // - Hooks are shell commands and are not tools, so the flags above do not
-  //   stop them. `--setting-sources project` skips the user's
-  //   ~/.claude/settings.json (its hooks and enabled plugins); the project is
-  //   the empty run dir, so nothing loads from there. `--settings` adds
-  //   `disableAllHooks: true` on top. The sign-in is stored apart from
-  //   settings, so the subscription login still works.
-  // - `--system-prompt-file` replaces Claude Code's coding-agent prompt with
-  //   Bastion's (the file form avoids command-line length limits).
-  // - Not `--bare`: bare mode never reads the subscription (OAuth) login.
-  // - KNOWN LIMITATION: Claude Code may still add the user's own global
-  //   ~/.claude/CLAUDE.md and auto-memory to what it sends to Anthropic.
-  //   `--bare` is the only flag whose help text (checked on 2.1.318) says it
-  //   skips CLAUDE.md auto-discovery and auto-memory, and it disables OAuth.
-  //   `--restricted` and `--setting-sources` say nothing about CLAUDE.md or
-  //   memory, so Bastion does not rely on them for this. The run dir is empty, so
-  //   no project CLAUDE.md is found. Revisit when a flag exists for this.
+// The fixed argv for `claude -p`. Only Bastion's own file paths and a model id
+// that passed MODEL_RE vary. Checked on Claude Code 2.1.318 (`claude --help`, and
+// requests captured by a local server with canary CLAUDE.md / rules / memory files):
+// - `--tools ""` removes every built-in tool; `--disallowedTools "*"` also
+//   removes MCP tools; `--strict-mcp-config` with no --mcp-config loads no
+//   MCP servers; `--permission-mode dontAsk` denies anything left that would
+//   need approval. Any one of them alone keeps Bash, Edit, WebFetch etc. away.
+// - Hooks are shell commands, not tools. `--setting-sources project` skips the
+//   user's ~/.claude/settings.json (hooks, plugins) and, as captured on 2.1.318,
+//   the user's ~/.claude/CLAUDE.md and ~/.claude/rules/; the project is the empty
+//   run dir. `--settings` adds `disableAllHooks: true`. The sign-in is stored
+//   apart from settings, so the subscription login still works.
+// - `--safe-mode` (when this Claude Code lists it) also turns off CLAUDE.md,
+//   skills, plugins, hooks and output styles even if a setting source slipped
+//   through; login and model selection keep working. Auto-memory is turned off
+//   by CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 in childEnv().
+// - `--system-prompt-file` replaces Claude Code's coding-agent prompt.
+// - Not `--bare`: bare mode never reads the subscription (OAuth) login.
+// What the CLI still adds on its own: an environment block (OS version, shell,
+// the run folder path, a random folder in the system temp directory) and any
+// admin-managed (policy) instructions an organisation installed. The consent
+// sheet says so.
+function claudeArgs({ settingsFile, promptFile, model, safeMode }) {
   const args = [
     '-p',
     '--output-format', 'json',
@@ -583,12 +599,31 @@ async function askClaudeIn(exe, rd, { model, system, userText, signal }) {
     '--strict-mcp-config',
     '--permission-mode', 'dontAsk',
     '--setting-sources', 'project',
-    '--settings', settingsFile,
+    '--settings', String(settingsFile),
     '--disable-slash-commands',
     '--no-session-persistence',
-    '--system-prompt-file', promptFile,
+    '--system-prompt-file', String(promptFile),
   ];
-  if (model) args.push('--model', model);
+  if (safeMode === true) args.push('--safe-mode');
+  if (model && MODEL_RE.test(model)) args.push('--model', model);
+  return args;
+}
+
+async function askClaude(exe, { model, system, userText, signal, safeMode }) {
+  const rd = runDir();
+  try {
+    return await askClaudeIn(exe, rd, { model, system, userText, signal, safeMode });
+  } finally {
+    rd.cleanup();
+  }
+}
+
+async function askClaudeIn(exe, rd, { model, system, userText, signal, safeMode }) {
+  const promptFile = path.join(rd.dir, 'system.txt');
+  const settingsFile = path.join(rd.dir, 'settings.json');
+  fs.writeFileSync(promptFile, system, 'utf8');
+  fs.writeFileSync(settingsFile, JSON.stringify({ disableAllHooks: true }), 'utf8');
+  const args = claudeArgs({ settingsFile, promptFile, model, safeMode });
   const r = await run('claude-cli', exe, args, { input: userText, timeoutMs: ASK_TIMEOUT_MS, cwd: rd.cwd, signal });
 
   let result = null;
@@ -644,6 +679,33 @@ async function codexLockdown(exe, version, cwd, signal) {
   return problem;
 }
 
+// The fixed argv for `codex exec`; only a model id that passed MODEL_RE varies.
+// Flags checked against `codex exec --help` (codex-cli 0.153.4): read-only
+// sandbox, approvals never, command/code/browser/app tools off (confirmed by
+// codexLockdown), no web search, the user's config.toml (MCP servers, hooks)
+// and exec rules not loaded, no session saved, prompt read from stdin ("-").
+// Codex has no switch for the user's global $CODEX_HOME/AGENTS.md (it is read
+// whenever it exists, see codex-rs/codex-home/src/instructions), so that file
+// may go along with the question; the consent sheet says so.
+function codexArgs({ model }) {
+  const args = [
+    'exec',
+    '--json',
+    '--color', 'never',
+    '--skip-git-repo-check',
+    '--ephemeral',
+    '--ignore-user-config',
+    '--ignore-rules',
+    '--sandbox', 'read-only',
+    '-c', 'approval_policy=never',
+    '-c', 'web_search=disabled',
+    ...CODEX_FEATURE_ARGS,
+  ];
+  if (model && MODEL_RE.test(model)) args.push('-m', model);
+  args.push('-');
+  return args;
+}
+
 async function askCodex(exe, opts) {
   const rd = runDir();
   try {
@@ -658,27 +720,7 @@ async function askCodexIn(exe, rd, { model, system, userText, signal, version })
   const servedBy = useModel || 'default';
   const blocked = await codexLockdown(exe, version, rd.cwd, signal);
   if (blocked) return { ok: false, model: servedBy, text: '', error: blocked };
-  // Flags checked against `codex exec --help` (codex-cli 0.153.4):
-  // read-only sandbox, approvals never (a command that needs approval fails
-  // instead of running), command/code/browser/app tools off (confirmed by
-  // codexLockdown), no web search, the user's config.toml (MCP servers, hooks)
-  // and exec rules not loaded, no session saved, prompt read from stdin ("-"),
-  // JSONL events on stdout.
-  const args = [
-    'exec',
-    '--json',
-    '--color', 'never',
-    '--skip-git-repo-check',
-    '--ephemeral',
-    '--ignore-user-config',
-    '--ignore-rules',
-    '--sandbox', 'read-only',
-    '-c', 'approval_policy=never',
-    '-c', 'web_search=disabled',
-    ...CODEX_FEATURE_ARGS,
-  ];
-  if (useModel) args.push('-m', useModel);
-  args.push('-');
+  const args = codexArgs({ model: useModel });
   // `codex exec` has no system-prompt flag that takes text, so Bastion's
   // instructions lead the stdin prompt.
   const input = `<instructions>\n${system}\n</instructions>\n\n${userText}`;
@@ -720,7 +762,7 @@ async function ask(id, { model, system, userText, signal }) {
     if (st.loggedIn === false) return { ok: false, model: model || 'default', text: '', error: st.error };
     const m = model && model !== 'default' && MODEL_RE.test(model) ? model : '';
     const fn = id === 'claude-cli' ? askClaude : askCodex;
-    const r = await fn(st.path, { model: m, system: String(system || ''), userText: String(userText || ''), signal, version: st.version });
+    const r = await fn(st.path, { model: m, system: String(system || ''), userText: String(userText || ''), signal, version: st.version, safeMode: st.safeMode === true });
     if (r.ok) {
       verified.add(id);
       const cached = statusCache.get(id);
@@ -739,4 +781,4 @@ async function test(id, model, signal) {
   return ask(id, { model, system: 'You are a connectivity check. Reply with the single word OK.', userText: 'Reply with OK', signal });
 }
 
-module.exports = { SPECS, init, isCli, status, ask, test, killAll, findExecutable, launchPlan, childEnv, MODEL_RE };
+module.exports = { runDir, SPECS, init, isCli, status, ask, test, killAll, findExecutable, launchPlan, childEnv, claudeArgs, codexArgs, MODEL_RE };

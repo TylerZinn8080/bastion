@@ -106,6 +106,7 @@
 .v-speed .sp-steps{margin:0;padding-left:20px;display:flex;flex-direction:column;gap:6px;font-size:13.5px;line-height:1.5;color:#E6E2FF}
 .v-speed .sp-steps li::marker{font-family:var(--nf-m);color:var(--lavender)}
 .v-speed .sp-actions{display:flex;flex-wrap:wrap;gap:8px}
+.v-speed .sp-location{margin-bottom:16px}
 
 /* channel alignment */
 .v-speed .sp-bands{display:inline-flex;flex-wrap:wrap;gap:2px;padding:4px;border-radius:999px;background:rgba(255,255,255,.03);border:1px solid var(--line)}

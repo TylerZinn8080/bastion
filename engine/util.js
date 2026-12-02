@@ -2,6 +2,7 @@
 
 const http = require('node:http');
 const { execFile } = require('node:child_process');
+const { decodeConsole, oemCodePage, knownOemCodePage } = require('./codepage');
 
 const DEFAULT_TIMEOUT = 8000;
 const isWin = process.platform === 'win32';
@@ -9,21 +10,18 @@ const isMac = process.platform === 'darwin';
 
 // ---------- process helpers ----------
 
-// Console tools on localized Windows print in the OEM codepage (cp866 for Russian).
-// Prefer UTF-8 when the bytes are valid UTF-8, otherwise fall back to the OEM codepage.
-function decode(buf) {
-  if (!buf || !buf.length) return '';
-  if (typeof buf === 'string') return buf;
-  try {
-    return new TextDecoder('utf-8', { fatal: true }).decode(buf);
-  } catch {
-    // not UTF-8
+// Console tools on localized Windows print in the OEM code page (cp850, cp866, cp932 ...).
+// Valid UTF-8 is read as UTF-8; otherwise the system OEM code page (read once from the registry,
+// see codepage.js) is used, with a guess only when that could not be read.
+function decode(buf, oemCp = knownOemCodePage()) {
+  if (!isWin && buf && typeof buf !== 'string' && buf.length) {
+    try {
+      return new TextDecoder('utf-8', { fatal: true }).decode(buf);
+    } catch {
+      return buf.toString('latin1'); // macOS tools print UTF-8; anything else is read byte for byte
+    }
   }
-  try {
-    return new TextDecoder(isWin ? 'ibm866' : 'latin1').decode(buf);
-  } catch {
-    return buf.toString('latin1');
-  }
+  return decodeConsole(buf, oemCp);
 }
 
 // Runs a command without a shell. Always resolves: { stdout, stderr, code, error }.
@@ -35,9 +33,10 @@ function run(cmd, args = [], opts = {}) {
         cmd,
         args,
         { timeout, windowsHide: true, maxBuffer: 32 * 1024 * 1024, encoding: 'buffer' },
-        (err, stdout, stderr) => {
-          const out = decode(stdout);
-          const errText = decode(stderr);
+        async (err, stdout, stderr) => {
+          const cp = isWin ? await oemCodePage() : null;
+          const out = decode(stdout, cp);
+          const errText = decode(stderr, cp);
           let code = 0;
           let error = null;
           if (err) {
@@ -307,14 +306,14 @@ function httpOnce(url, opts, lenient) {
               size = maxBytes;
               truncated = true;
               // Stop reading: a hostile device must not keep us busy with an endless body.
-              finish({ status: res.statusCode || 0, body: Buffer.concat(chunks).toString('utf8'), error: null, truncated: true });
+              finish({ status: res.statusCode || 0, headers: res.headers || {}, body: Buffer.concat(chunks).toString('utf8'), error: null, truncated: true });
               req.destroy();
               return;
             }
             size += c.length;
             chunks.push(c);
           });
-          res.on('end', () => finish({ status: res.statusCode || 0, body: Buffer.concat(chunks).toString('utf8'), error: null }));
+          res.on('end', () => finish({ status: res.statusCode || 0, headers: res.headers || {}, body: Buffer.concat(chunks).toString('utf8'), error: null }));
           res.on('error', (err) => finish({ status: 0, body: '', error: errMsg(err) }));
         },
       );

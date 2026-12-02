@@ -1,0 +1,61 @@
+Interface name : Wi-Fi
+There are 3 networks currently visible.
+
+SSID 1 : ExampleNet
+    Network type            : Infrastructure
+    Authentication          : WPA2-Personal
+    Encryption              : CCMP
+    BSSID 1                 : 02:00:00:00:01:01
+         Signal             : 82%
+         Radio type         : 802.11ax
+         Band               : 5 GHz
+         Channel            : 36
+         Bss Load:
+             Connected Stations:        3
+             Channel Utilization:       24 (9 %)
+             Medium Available Capacity: 31250 (1000 us/s)
+         Basic rates (Mbps) : 6 12 24
+         Other rates (Mbps) : 9 18 36 48 54
+    BSSID 2                 : 02:00:00:00:01:02
+         Signal             : 64%
+         Radio type         : 802.11n
+         Band               : 2.4 GHz
+         Channel            : 6
+         Bss Load:
+             Connected Stations:        3
+             Channel Utilization:       24 (9 %)
+             Medium Available Capacity: 31250 (1000 us/s)
+         Basic rates (Mbps) : 6 12 24
+         Other rates (Mbps) : 9 18 36 48 54
+
+SSID 2 : Neighbour-A
+    Network type            : Infrastructure
+    Authentication          : WPA3-Personal
+    Encryption              : CCMP
+    BSSID 1                 : 02:00:00:00:02:01
+         Signal             : 40%
+         Radio type         : 802.11ac
+         Band               : 2.4 GHz
+         Channel            : 11
+         Bss Load:
+             Connected Stations:        3
+             Channel Utilization:       24 (9 %)
+             Medium Available Capacity: 31250 (1000 us/s)
+         Basic rates (Mbps) : 6 12 24
+         Other rates (Mbps) : 9 18 36 48 54
+
+SSID 3 : Neighbour-B
+    Network type            : Infrastructure
+    Authentication          : Open
+    Encryption              : None
+    BSSID 1                 : 02:00:00:00:03:01
+         Signal             : 25%
+         Radio type         : 802.11ac
+         Band               : 5 GHz
+         Channel            : 149
+         Bss Load:
+             Connected Stations:        3
+             Channel Utilization:       24 (9 %)
+             Medium Available Capacity: 31250 (1000 us/s)
+         Basic rates (Mbps) : 6 12 24
+         Other rates (Mbps) : 9 18 36 48 54

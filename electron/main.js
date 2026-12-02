@@ -9,6 +9,12 @@ const icons = require('../engine/icons');
 const { isOwnPage, isTrustedSender, isAllowedExternalUrl, wrapIpcResult } = require('./guard');
 
 const isDev = process.argv.includes('--dev');
+
+// macOS: Chromium's geolocation stays on CoreLocation only, never Google's network location
+// service (used only to trigger the Location prompt that reveals the Wi-Fi name; electron/location.js).
+if (process.platform === 'darwin') {
+  app.commandLine.appendSwitch('enable-features', require('./location').PLATFORM_ONLY_FEATURE);
+}
 let win = null;
 
 function createWindow() {
@@ -65,6 +71,9 @@ function createWindow() {
     if (!isOwnPage(e && e.url)) e.preventDefault();
   });
   win.webContents.on('will-redirect', (e) => e.preventDefault());
+  // A reload or crash closes any open Location window (electron/location.js).
+  win.webContents.on('did-start-loading', () => require('./location').gate.disarm());
+  win.webContents.on('render-process-gone', () => require('./location').gate.disarm());
 }
 
 async function takeSnapshots(dir) {
@@ -82,6 +91,15 @@ async function takeSnapshots(dir) {
     els.forEach((el) => { el.scrollTop = ${y}; });
   })()`);
   await wait(14000); // first scan + intro
+  // BASTION_SNAPSHOT_RUN=1 presses "Run deep scan" and "Run speed test" first, so views show real results.
+  if (process.env.BASTION_SNAPSHOT_RUN) {
+    for (const id of ['shield', 'speed']) {
+      await win.webContents.executeJavaScript(`document.querySelector('[data-view="${id}"]')?.click()`);
+      await wait(800);
+      await win.webContents.executeJavaScript(`[...document.querySelectorAll('[data-run]')].find((b) => b.offsetParent && !b.disabled)?.click()`);
+      await wait(25000);
+    }
+  }
   for (const id of views) {
     await win.webContents.executeJavaScript(`document.querySelector('[data-view="${id}"]')?.click()`);
     await wait(3000);
@@ -145,6 +163,9 @@ function registerIpc() {
   handle('agents:test', (id) => agents.test(id));
   handle('agents:ask', (id, question, snapshot) => agents.ask(id, question, snapshot));
   handle('agents:cancel', (id) => agents.cancel(id));
+  // "Continue" on the subscription disclosure sheet. agents.acknowledgeCli validates the id;
+  // agents.ask/test refuse a CLI provider until this was recorded.
+  handle('agents:acknowledge-cli', (id) => agents.acknowledgeCli(typeof id === 'string' ? id : ''));
 
   // App icons from the user's installed applications (see engine/icons.js).
   handle('icons:processes', (list, opts) => icons.forProcesses(Array.isArray(list) ? list.slice(0, 400) : [], {
@@ -168,6 +189,9 @@ function registerIpc() {
 
   // Push-to-talk: macOS microphone prompt (electron/voice.js).
   require('./voice').register(ipcMain);
+
+  // macOS Location prompt, armed only by the user's click in the Wi-Fi view (electron/location.js).
+  require('./location').register(ipcMain);
 }
 
 app.whenReady().then(() => {

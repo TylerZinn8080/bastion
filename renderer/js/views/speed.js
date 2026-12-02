@@ -2,6 +2,7 @@
 // and the channel spectrum built from the real neighbour survey.
 import { readPrefs, PREFS_EVENT } from './settings.js';
 import { createChannelSpectrum } from '../viz/channel-spectrum.js';
+import { needsLocationAccess, askMacLocation, locationPanel } from '../location-access.js';
 
 const TAU = Math.PI * 2;
 const DEG = Math.PI / 180;
@@ -9,7 +10,7 @@ const FONT_D = '"Bricolage Grotesque Variable", "Bricolage Grotesque", "Plus Jak
 const FONT_U = '"Plus Jakarta Sans", system-ui, "Segoe UI", sans-serif';
 const FONT_M = '"JetBrains Mono", Consolas, monospace';
 const HISTORY_KEY = 'bastion.speedHistory';
-const FOCUS_KEYS = ['data-band', 'data-open'];
+const FOCUS_KEYS = ['data-band', 'data-open', 'data-loc'];
 const HISTORY_MAX = 10;
 const GAUGE_MAX = 1000;
 // Gauge stops are spaced evenly round the 270 degree arc (piecewise linear), so home-broadband speeds stay readable.
@@ -220,6 +221,8 @@ export function mount(el, ctx) {
   };
   let selBand = null;
   let wifiBusy = false;
+  // macOS Location request (only to reveal the Wi-Fi name): 'idle' | 'asking' | 'checking' | 'done'.
+  let loc = { phase: 'idle', outcome: null };
 
   el.innerHTML = `
     <section class="v-speed view-pad" aria-labelledby="sp-title">
@@ -834,6 +837,47 @@ export function mount(el, ctx) {
     return `<div class="sp-kv"><span>${esc(label)}</span><span class="${unknown ? 'sp-unknown' : cls || ''}">${unknown ? 'unknown' : esc(value)}</span></div>`;
   }
 
+  function locationBlock(wifi) {
+    if (!needsLocationAccess(api.platform, wifi, Boolean(api.location))) return '';
+    const p = locationPanel(loc);
+    const ask = p.ask
+      ? `<button class="btn btn--primary" type="button" data-loc="request"${p.busy ? ' disabled aria-busy="true"' : ''}>${esc(p.ask)}</button>`
+      : '';
+    const open = p.openSettings
+      ? '<button class="nv-mini" type="button" data-open="location-settings">Open Location Services</button>'
+      : '';
+    return `
+      <div class="sp-unsupported sp-location" role="status" aria-live="polite" tabindex="-1" data-loc-panel>
+        <p class="sp-unsup-title">${esc(p.title)}</p>
+        <p class="sp-fine">${esc(p.body)}</p>
+        <p class="sp-fine">${esc(p.fine)}</p>
+        ${ask || open ? `<div class="sp-actions">${ask}${open}</div>` : ''}
+      </div>`;
+  }
+
+  // The panel is re-rendered on each step; keep keyboard focus (and the screen reader) on it.
+  function focusLocationPanel() {
+    const p = $('[data-loc-panel]');
+    if (p) p.focus({ preventScroll: true });
+  }
+
+  async function requestLocation() {
+    if (loc.phase === 'asking' || loc.phase === 'checking') return;
+    loc = { phase: 'asking', outcome: null };
+    renderWifi();
+    focusLocationPanel();
+    const outcome = await askMacLocation(api, navigator.geolocation);
+    if (!alive) return;
+    loc = { phase: 'checking', outcome };
+    renderWifi();
+    focusLocationPanel();
+    await refreshWifi();
+    if (!alive) return;
+    loc = { phase: 'done', outcome };
+    renderWifi();
+    focusLocationPanel();
+  }
+
   function renderWifi() {
     const box = $('[data-wifi]');
     const wifi = store.get('wifi');
@@ -873,6 +917,7 @@ export function mount(el, ctx) {
     if (num(wifi.rxMbps) != null) rates.push('↓ ' + Math.round(wifi.rxMbps));
     if (num(wifi.txMbps) != null) rates.push('↑ ' + Math.round(wifi.txMbps));
     box.innerHTML = `
+      ${locationBlock(wifi)}
       <div class="sp-wifi-top">
         <div class="sp-ssid"><span class="sp-k">Network</span><b>${esc(wifi.ssid || 'Name hidden')}</b></div>
         <div class="sp-sig">
@@ -1165,6 +1210,7 @@ export function mount(el, ctx) {
   }
 
   el.addEventListener('click', (e) => {
+    if (e.target.closest('[data-loc="request"]')) { requestLocation(); return; }
     const bandBtn = e.target.closest('[data-band]');
     if (bandBtn) { selBand = bandBtn.dataset.band; keepFocus(el, FOCUS_KEYS, renderChannel); return; }
     const open = e.target.closest('[data-open]');

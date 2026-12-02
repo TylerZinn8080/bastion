@@ -1,0 +1,45 @@
+Nazwa interfejsu : Wi-Fi
+Obecnie widoczne sieci: 3.
+
+SSID 1 : ExampleNet
+    Typ sieci               : Infrastruktura
+    Uwierzytelnianie        : WPA2-Personal
+    Szyfrowanie             : CCMP
+    BSSID 1                 : 02:00:00:00:01:01
+         Sygnał             : 82%
+         Typ radia          : 802.11ax
+         Pasmo              : 5 GHz
+         Kanał              : 36
+         Szybkości podstawowe (Mb/s) : 6 12 24
+         Inne szybkości (Mb/s) : 9 18 36 48 54
+    BSSID 2                 : 02:00:00:00:01:02
+         Sygnał             : 64%
+         Typ radia          : 802.11n
+         Pasmo              : 2.4 GHz
+         Kanał              : 6
+         Szybkości podstawowe (Mb/s) : 6 12 24
+         Inne szybkości (Mb/s) : 9 18 36 48 54
+
+SSID 2 : Neighbour-A
+    Typ sieci               : Infrastruktura
+    Uwierzytelnianie        : WPA3-Personal
+    Szyfrowanie             : CCMP
+    BSSID 1                 : 02:00:00:00:02:01
+         Sygnał             : 40%
+         Typ radia          : 802.11ac
+         Pasmo              : 2.4 GHz
+         Kanał              : 11
+         Szybkości podstawowe (Mb/s) : 6 12 24
+         Inne szybkości (Mb/s) : 9 18 36 48 54
+
+SSID 3 : Neighbour-B
+    Typ sieci               : Infrastruktura
+    Uwierzytelnianie        : Otwarte
+    Szyfrowanie             : Brak
+    BSSID 1                 : 02:00:00:00:03:01
+         Sygnał             : 25%
+         Typ radia          : 802.11ac
+         Pasmo              : 5 GHz
+         Kanał              : 149
+         Szybkości podstawowe (Mb/s) : 6 12 24
+         Inne szybkości (Mb/s) : 9 18 36 48 54

@@ -341,11 +341,11 @@ const providers = [
   // Subscription CLIs: the browser preview cannot look for them, so they show as not installed.
   {
     id: 'claude-cli', name: 'Claude (my subscription)', kind: 'cli', hasKey: false, model: 'default', models: ['default', 'opus', 'sonnet', 'haiku'],
-    cli: { installed: false, ready: false, version: null, loggedIn: null, path: null, authMethod: null, product: 'Claude Code', installCommand: 'npm install -g @anthropic-ai/claude-code', loginCommand: 'claude auth login', error: "Claude Code isn't installed. Install it with: npm install -g @anthropic-ai/claude-code", note: null },
+    cli: { installed: false, ready: false, version: null, loggedIn: null, path: null, authMethod: null, product: 'Claude Code', installCommand: 'npm install -g @anthropic-ai/claude-code', loginCommand: 'claude auth login', error: "Claude Code isn't installed. Install it with: npm install -g @anthropic-ai/claude-code", note: null, acknowledged: false },
   },
   {
     id: 'codex-cli', name: 'ChatGPT (my subscription)', kind: 'cli', hasKey: false, model: 'default', models: ['default'],
-    cli: { installed: false, ready: false, version: null, loggedIn: null, path: null, authMethod: null, product: 'Codex', installCommand: 'npm install -g @openai/codex', loginCommand: 'codex login', error: "Codex isn't installed. Install it with: npm install -g @openai/codex", note: null },
+    cli: { installed: false, ready: false, version: null, loggedIn: null, path: null, authMethod: null, product: 'Codex', installCommand: 'npm install -g @openai/codex', loginCommand: 'codex login', error: "Codex isn't installed. Install it with: npm install -g @openai/codex", note: null, acknowledged: false },
   },
 ];
 
@@ -560,6 +560,12 @@ const mock = {
       return { ok: true, model: p.model };
     },
     async cancel() { return { ok: true, cancelled: false }; },
+    async acknowledgeCli(id) {
+      const p = findProvider(id);
+      if (!p || p.kind !== 'cli') return { ok: false, error: 'Unknown subscription provider.' };
+      p.cli.acknowledged = true;
+      return { ok: true };
+    },
     async ask(id, question, snapshot) {
       await wait(jitter(1500, 0.15));
       const p = findProvider(id);

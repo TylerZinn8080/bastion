@@ -1,0 +1,41 @@
+Nome da interface : Wi-Fi
+Há 3 redes visíveis no momento.
+
+SSID 1 : ExampleNet
+    Tipo de rede            : Infraestrutura
+    Autenticação            : WPA2-Pessoal
+    Criptografia            : CCMP
+    BSSID 1                 : 02:00:00:00:01:01
+         Sinal              : 82%
+         Tipo de rádio      : 802.11ax
+         Canal              : 36
+         Taxas básicas (Mbps) : 6 12 24
+         Outras taxas (Mbps) : 9 18 36 48 54
+    BSSID 2                 : 02:00:00:00:01:02
+         Sinal              : 64%
+         Tipo de rádio      : 802.11n
+         Canal              : 6
+         Taxas básicas (Mbps) : 6 12 24
+         Outras taxas (Mbps) : 9 18 36 48 54
+
+SSID 2 : Neighbour-A
+    Tipo de rede            : Infraestrutura
+    Autenticação            : WPA3-Pessoal
+    Criptografia            : CCMP
+    BSSID 1                 : 02:00:00:00:02:01
+         Sinal              : 40%
+         Tipo de rádio      : 802.11ac
+         Canal              : 11
+         Taxas básicas (Mbps) : 6 12 24
+         Outras taxas (Mbps) : 9 18 36 48 54
+
+SSID 3 : Neighbour-B
+    Tipo de rede            : Infraestrutura
+    Autenticação            : Aberta
+    Criptografia            : Nenhuma
+    BSSID 1                 : 02:00:00:00:03:01
+         Sinal              : 25%
+         Tipo de rádio      : 802.11ac
+         Canal              : 149
+         Taxas básicas (Mbps) : 6 12 24
+         Outras taxas (Mbps) : 9 18 36 48 54

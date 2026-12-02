@@ -13,6 +13,7 @@ const TARGETS = {
     'dns-settings': 'x-apple.systempreferences:com.apple.Network-Settings.extension',
     'wifi-settings': 'x-apple.systempreferences:com.apple.wifi-settings-extension',
     'mac-privacy': 'x-apple.systempreferences:com.apple.wifi-settings-extension',
+    'location-settings': 'x-apple.systempreferences:com.apple.preference.security?Privacy_LocationServices',
   },
 };
 

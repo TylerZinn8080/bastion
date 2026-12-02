@@ -1,0 +1,26 @@
+
+Il existe 1 interface sur le système :
+
+    Nom                    : Wi-Fi
+    Description            : Example Wireless Adapter 9000
+    GUID                   : 00000000-0000-4000-8000-000000000001
+    Adresse physique       : 02:00:00:00:00:aa
+    Type d’interface       : Primaire
+    État                   : connecté
+    SSID                   : ExampleNet
+    Point d'accès d’identificateur SSID (Service Set Identifier) : 02:00:00:00:01:01
+    Bande                  : 5 GHz
+    Canal                  : 36
+    Type de réseau         : Infrastructure
+    Type de radio          : 802.11ax
+    Authentification       : WPA2 - Personnel
+    Chiffrement            : CCMP
+    Mode de connexion      : Connexion automatique
+    Réception (Mbits/s)    : 866.7
+    Transmission (Mbits/s) : 433
+    Signal                 : 82%
+    Profil                 : ExampleNet
+    QoS MSCS Configured    : 0
+    QoS Map Configured     : 0
+
+    État du réseau hébergé : Non disponible

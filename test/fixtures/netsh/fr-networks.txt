@@ -1,0 +1,45 @@
+Nom de l’interface : Wi-Fi
+Il y a actuellement 3 réseaux visibles.
+
+SSID 1 : ExampleNet
+    Type de réseau          : Infrastructure
+    Authentification        : WPA2 - Personnel
+    Chiffrement             : CCMP
+    BSSID 1                 : 02:00:00:00:01:01
+         Signal             : 82%
+         Type de radio      : 802.11ax
+         Bande              : 5 GHz
+         Canal              : 36
+         Taux de base (Mbits/s) : 6 12 24
+         Autres taux (Mbits/s) : 9 18 36 48 54
+    BSSID 2                 : 02:00:00:00:01:02
+         Signal             : 64%
+         Type de radio      : 802.11n
+         Bande              : 2.4 GHz
+         Canal              : 6
+         Taux de base (Mbits/s) : 6 12 24
+         Autres taux (Mbits/s) : 9 18 36 48 54
+
+SSID 2 : Neighbour-A
+    Type de réseau          : Infrastructure
+    Authentification        : WPA3 - Personnel
+    Chiffrement             : CCMP
+    BSSID 1                 : 02:00:00:00:02:01
+         Signal             : 40%
+         Type de radio      : 802.11ac
+         Bande              : 2.4 GHz
+         Canal              : 11
+         Taux de base (Mbits/s) : 6 12 24
+         Autres taux (Mbits/s) : 9 18 36 48 54
+
+SSID 3 : Neighbour-B
+    Type de réseau          : Infrastructure
+    Authentification        : Ouvrir
+    Chiffrement             : Aucun
+    BSSID 1                 : 02:00:00:00:03:01
+         Signal             : 25%
+         Type de radio      : 802.11ac
+         Bande              : 5 GHz
+         Canal              : 149
+         Taux de base (Mbits/s) : 6 12 24
+         Autres taux (Mbits/s) : 9 18 36 48 54

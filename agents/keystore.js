@@ -142,4 +142,21 @@ function setModel(id, model) {
   return writeJson(SETTINGS_FILE, settings);
 }
 
-module.exports = { init, setKey, getKey, hasKey, clearKey, getModel, setModel, encryptionAvailable };
+// Acknowledgement of the subscription-CLI disclosure, per provider id, stored
+// next to the model in agent-settings.json as { consent: { v, at } }. `version`
+// is the disclosure text version: a newer text asks again.
+function getConsent(id, version) {
+  const all = readJson(SETTINGS_FILE);
+  const entry = Object.prototype.hasOwnProperty.call(all, id) ? all[id] : null;
+  const c = entry && typeof entry === 'object' ? entry.consent : null;
+  return Boolean(c && typeof c === 'object' && Number.isInteger(c.v) && c.v >= version);
+}
+
+function setConsent(id, version) {
+  if (!baseDir) return { ok: false, error: 'Settings storage is not initialized.' };
+  const settings = readJson(SETTINGS_FILE);
+  settings[id] = { ...(settings[id] || {}), consent: { v: version, at: new Date().toISOString() } };
+  return writeJson(SETTINGS_FILE, settings);
+}
+
+module.exports = { init, setKey, getKey, hasKey, clearKey, getModel, setModel, getConsent, setConsent, encryptionAvailable };

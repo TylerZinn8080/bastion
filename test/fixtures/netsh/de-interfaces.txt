@@ -1,0 +1,26 @@
+
+Es ist 1 Schnittstelle auf dem System vorhanden:
+
+    Name                   : Wi-Fi
+    Beschreibung           : Example Wireless Adapter 9000
+    GUID                   : 00000000-0000-4000-8000-000000000001
+    Physische Adresse      : 02:00:00:00:00:aa
+    Benutzeroberflächentyp : Primär
+    Status                 : Verbunden
+    SSID                   : ExampleNet
+    AP BSSID               : 02:00:00:00:01:01
+    Bereich                : 5 GHz
+    Kanal                  : 36
+    Netzwerktyp            : Infrastruktur
+    Funktyp                : 802.11ax
+    Authentifizierung      : WPA2-Personal
+    Verschlüsselungsverfahren : CCMP
+    Verbindungsmodus       : Automat. Verbindung
+    Empfangsrate (MBit/s)  : 866,7
+    Übertragungsrate (MBit/s) : 433
+    Signal                 : 82%
+    Profil                 : ExampleNet
+    QoS MSCS Configured    : 0
+    QoS Map Configured     : 0
+
+    Status des gehosteten Netzwerks : Nicht verfügbar

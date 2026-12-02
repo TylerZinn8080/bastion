@@ -1,0 +1,26 @@
+
+系统上有 1 个接口:
+
+    名称                     : Wi-Fi
+    说明                     : Example Wireless Adapter 9000
+    GUID                   : 00000000-0000-4000-8000-000000000001
+    物理地址                   : 02:00:00:00:00:aa
+    接口类型                   : 主要
+    状态                     : 已连接
+    SSID                   : ExampleNet
+    AP BSSID               : 02:00:00:00:01:01
+    波段                     : 5 GHz
+    通道                     : 36
+    网络类型                   : 结构
+    无线电类型                  : 802.11ax
+    身份验证                   : WPA2 - 个人
+    密码                     : CCMP
+    连接模式                   : 自动连接
+    接收速率(Mbps)             : 866.7
+    传输速率 (Mbps)            : 433
+    信号                     : 82%
+    配置文件                   : ExampleNet
+    QoS MSCS Configured    : 0
+    QoS Map Configured     : 0
+
+    承载网络状态                 : 不可用

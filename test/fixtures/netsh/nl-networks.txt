@@ -1,0 +1,41 @@
+Interfacenaam : Wi-Fi
+Er zijn momenteel 3 netwerken zichtbaar.
+
+SSID 1 : ExampleNet
+    Netwerktype             : Infrastructuur
+    Verificatie             : WPA2-Personal
+    Versleuteling           : CCMP
+    BSSID 1                 : 02:00:00:00:01:01
+         Signaal            : 82%
+         Radiotype          : 802.11ax
+         Kanaal             : 36
+         Basissnelheden (Mbps) : 6 12 24
+         Andere snelheden (Mbps) : 9 18 36 48 54
+    BSSID 2                 : 02:00:00:00:01:02
+         Signaal            : 64%
+         Radiotype          : 802.11n
+         Kanaal             : 6
+         Basissnelheden (Mbps) : 6 12 24
+         Andere snelheden (Mbps) : 9 18 36 48 54
+
+SSID 2 : Neighbour-A
+    Netwerktype             : Infrastructuur
+    Verificatie             : WPA3-Personal
+    Versleuteling           : CCMP
+    BSSID 1                 : 02:00:00:00:02:01
+         Signaal            : 40%
+         Radiotype          : 802.11ac
+         Kanaal             : 11
+         Basissnelheden (Mbps) : 6 12 24
+         Andere snelheden (Mbps) : 9 18 36 48 54
+
+SSID 3 : Neighbour-B
+    Netwerktype             : Infrastructuur
+    Verificatie             : Open
+    Versleuteling           : Geen
+    BSSID 1                 : 02:00:00:00:03:01
+         Signaal            : 25%
+         Radiotype          : 802.11ac
+         Kanaal             : 149
+         Basissnelheden (Mbps) : 6 12 24
+         Andere snelheden (Mbps) : 9 18 36 48 54

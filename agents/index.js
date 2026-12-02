@@ -28,6 +28,14 @@ const MODEL_INFO = {
   'codex-cli': { defaultModel: 'default', models: ['default'] },
 };
 
+// Version of the subscription-CLI disclosure (renderer/js/views/agents.js,
+// CLI_DISCLOSURE). Raise it when that text changes materially: everyone is asked again.
+const CLI_CONSENT_VERSION = 1;
+const CONSENT_ERROR = {
+  'claude-cli': 'Before Claude Code answers for the first time, Bastion needs you to read what it sends. Open Agents and choose Claude (my subscription).',
+  'codex-cli': 'Before Codex answers for the first time, Bastion needs you to read what it sends. Open Agents and choose ChatGPT (my subscription).',
+};
+
 const MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._:\/-]{0,99}$/;
 const inFlight = new Map(); // id -> AbortController of the running ask()
 // Overall limit for one ask(), retries included, so a hung request can never
@@ -49,6 +57,34 @@ function currentModel(id) {
 
 function isCliProvider(id) {
   return isProvider(id) && PROVIDERS[id].kind === 'cli';
+}
+
+// The disclosure gate is enforced here, in the main process: a CLI provider
+// never runs (ask or test) until the user acknowledged it for that provider.
+function cliAcknowledged(id) {
+  try {
+    return keystore.getConsent(id, CLI_CONSENT_VERSION);
+  } catch {
+    return false;
+  }
+}
+
+function consentBlock(id) {
+  return isCliProvider(id) && !cliAcknowledged(id) ? CONSENT_ERROR[id] : null;
+}
+
+// The renderer can only ask to record "Continue" for a known CLI provider id;
+// what is stored (version, time) is decided here.
+function acknowledgeCli(id) {
+  try {
+    if (!isCliProvider(id)) return { ok: false, error: 'Unknown subscription provider.' };
+    const blocked = notReady();
+    if (blocked) return { ok: false, error: blocked };
+    const r = keystore.setConsent(id, CLI_CONSENT_VERSION);
+    return r.ok ? { ok: true } : { ok: false, error: r.error || 'Could not save your choice.' };
+  } catch (err) {
+    return { ok: false, error: errMessage(err) };
+  }
 }
 
 function init(userDataDir) {
@@ -104,6 +140,7 @@ async function providers(opts) {
           loginCommand: spec.login,
           error: st.error || null,
           note: st.note || null,
+          acknowledged: cliAcknowledged(id),
         },
       };
     });
@@ -180,6 +217,8 @@ async function test(id) {
     if (blocked) return { ok: false, error: blocked };
     const model = currentModel(id);
     if (isCliProvider(id)) {
+      const consent = consentBlock(id);
+      if (consent) return { ok: false, model, error: consent, needsConsent: true };
       // Same lock and cancel path as ask(): one CLI run per provider at a time.
       if (inFlight.get(id)) return { ok: false, model, error: `${PROVIDERS[id].name} is still answering the previous question.` };
       const controller = new AbortController();
@@ -211,6 +250,8 @@ async function ask(id, question, snapshot) {
     // Capped here too: redaction runs synchronously in the main process.
     const q = typeof question === 'string' ? question.slice(0, prompt.LIMITS.questionRaw).trim() : '';
     if (!q) return { ...base, model, error: 'Type a question first.' };
+    const consent = consentBlock(id);
+    if (consent) return { ...base, model, error: consent, needsConsent: true };
     let apiKey = null;
     if (!isCliProvider(id)) {
       const k = keyOrError(id);
@@ -288,4 +329,4 @@ function preview(snapshot) {
   }
 }
 
-module.exports = { init, providers, setKey, clearKey, setModel, test, ask, cancel, shutdown, preview };
+module.exports = { init, providers, setKey, clearKey, setModel, test, ask, cancel, shutdown, preview, acknowledgeCli, CLI_CONSENT_VERSION };

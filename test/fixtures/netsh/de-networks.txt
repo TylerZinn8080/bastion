@@ -1,0 +1,45 @@
+Schnittstellenname : Wi-Fi
+Zurzeit sind 3 Netzwerke sichtbar.
+
+SSID 1 : ExampleNet
+    Netzwerktyp             : Infrastruktur
+    Authentifizierung       : WPA2-Personal
+    Verschlüsselung         : CCMP
+    BSSID 1                 : 02:00:00:00:01:01
+         Signal             : 82%
+         Funktyp            : 802.11ax
+         Band               : 5 GHz
+         Kanal              : 36
+         Basisraten (MBit/s) : 6 12 24
+         Andere Raten (MBit/s) : 9 18 36 48 54
+    BSSID 2                 : 02:00:00:00:01:02
+         Signal             : 64%
+         Funktyp            : 802.11n
+         Band               : 2.4 GHz
+         Kanal              : 6
+         Basisraten (MBit/s) : 6 12 24
+         Andere Raten (MBit/s) : 9 18 36 48 54
+
+SSID 2 : Neighbour-A
+    Netzwerktyp             : Infrastruktur
+    Authentifizierung       : WPA3-Personal
+    Verschlüsselung         : CCMP
+    BSSID 1                 : 02:00:00:00:02:01
+         Signal             : 40%
+         Funktyp            : 802.11ac
+         Band               : 2.4 GHz
+         Kanal              : 11
+         Basisraten (MBit/s) : 6 12 24
+         Andere Raten (MBit/s) : 9 18 36 48 54
+
+SSID 3 : Neighbour-B
+    Netzwerktyp             : Infrastruktur
+    Authentifizierung       : Offen
+    Verschlüsselung         : Keine
+    BSSID 1                 : 02:00:00:00:03:01
+         Signal             : 25%
+         Funktyp            : 802.11ac
+         Band               : 5 GHz
+         Kanal              : 149
+         Basisraten (MBit/s) : 6 12 24
+         Andere Raten (MBit/s) : 9 18 36 48 54

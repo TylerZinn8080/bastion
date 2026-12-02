@@ -1,0 +1,41 @@
+Arabirim adı : Wi-Fi
+Şu anda 3 ağ görünür durumda.
+
+SSID 1 : ExampleNet
+    Ağ türü                 : Altyapı
+    Kimlik doğrulaması      : WPA2-Kişisel
+    Şifreleme               : CCMP
+    BSSID 1                 : 02:00:00:00:01:01
+         Sinyal             : %82
+         Radyo türü         : 802.11ax
+         Kanal              : 36
+         Temel hızlar (Mbps) : 6 12 24
+         Diğer hızlar (Mbps) : 9 18 36 48 54
+    BSSID 2                 : 02:00:00:00:01:02
+         Sinyal             : %64
+         Radyo türü         : 802.11n
+         Kanal              : 6
+         Temel hızlar (Mbps) : 6 12 24
+         Diğer hızlar (Mbps) : 9 18 36 48 54
+
+SSID 2 : Neighbour-A
+    Ağ türü                 : Altyapı
+    Kimlik doğrulaması      : WPA3-Kişisel
+    Şifreleme               : CCMP
+    BSSID 1                 : 02:00:00:00:02:01
+         Sinyal             : %40
+         Radyo türü         : 802.11ac
+         Kanal              : 11
+         Temel hızlar (Mbps) : 6 12 24
+         Diğer hızlar (Mbps) : 9 18 36 48 54
+
+SSID 3 : Neighbour-B
+    Ağ türü                 : Altyapı
+    Kimlik doğrulaması      : Açık
+    Şifreleme               : Yok
+    BSSID 1                 : 02:00:00:00:03:01
+         Sinyal             : %25
+         Radyo türü         : 802.11ac
+         Kanal              : 149
+         Temel hızlar (Mbps) : 6 12 24
+         Diğer hızlar (Mbps) : 9 18 36 48 54
